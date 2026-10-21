@@ -3,7 +3,8 @@ import ScreenCaptureKit
 
 enum WindowCatalog {
     static func content() async throws -> SCShareableContent {
-        try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+        // Off-screen windows too: a full-screen app's window is off screen whenever its Space isn't the current one.
+        try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
     }
 
     /// Everything a client can open: app windows first, then the menu bar's items.
@@ -82,11 +83,20 @@ enum WindowCatalog {
         return parts.last { $0.lowercased() != "menu" } ?? title
     }
 
-    /// Normal app windows currently on screen, front-most first.
+    /// Normal app windows currently on screen, front-most first, plus those of full-screen apps
+    /// in other Spaces.
     private static func appWindows(in content: SCShareableContent) -> [WindowInfo] {
-        content.windows.compactMap { window in
+        let fullScreen = FullScreenSpaces()
+        // Including off-screen windows loses the front-to-back order, so take it from the window server.
+        let onScreen = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        var depth: [CGWindowID: Int] = [:]
+        for (index, entry) in onScreen.enumerated() {
+            if let id = entry[kCGWindowNumber as String] as? CGWindowID { depth[id] = index }
+        }
+        let ordered = content.windows.sorted { (depth[$0.windowID] ?? .max) < (depth[$1.windowID] ?? .max) }
+        return ordered.compactMap { window in
             guard window.windowLayer == 0,
-                  window.isOnScreen,
+                  window.isOnScreen || fullScreen.contains(window.windowID),
                   window.frame.width >= 120, window.frame.height >= 80,
                   let app = window.owningApplication,
                   !app.applicationName.isEmpty,
@@ -141,6 +151,33 @@ enum WindowCatalog {
         return NSBitmapImageRep(cgImage: image).representation(using: .jpeg, properties: [.compressionFactor: 0.7])
     }
 }
+
+/// The windows that live in full-screen Spaces. Public API can't tell these apart from minimized
+/// or hidden windows, so this asks the window server directly, as Mission Control does.
+private struct FullScreenSpaces {
+    private let connection = CGSMainConnectionID()
+    private let spaceIDs: Set<Int>
+
+    init() {
+        let displays = CGSCopyManagedDisplaySpaces(connection) as? [[String: Any]] ?? []
+        let spaces = displays.flatMap { $0["Spaces"] as? [[String: Any]] ?? [] }
+        // Type 4 is a full-screen Space (one app, or two side by side in Split View); 0 is a desktop.
+        spaceIDs = Set(spaces.compactMap { $0["type"] as? Int == 4 ? $0["ManagedSpaceID"] as? Int : nil })
+    }
+
+    func contains(_ windowID: CGWindowID) -> Bool {
+        guard !spaceIDs.isEmpty,
+              let spaces = CGSCopySpacesForWindows(connection, 0x7, [windowID] as CFArray) as? [Int] else { return false }
+        return spaces.contains(where: spaceIDs.contains)
+    }
+}
+
+@_silgen_name("CGSMainConnectionID")
+private func CGSMainConnectionID() -> Int32
+@_silgen_name("CGSCopyManagedDisplaySpaces")
+private func CGSCopyManagedDisplaySpaces(_ connection: Int32) -> CFArray?
+@_silgen_name("CGSCopySpacesForWindows")
+private func CGSCopySpacesForWindows(_ connection: Int32, _ mask: Int32, _ windowIDs: CFArray) -> CFArray?
 
 /// The patch of screen streamed for a menu bar item: wide and tall enough for the menu or
 /// popover that drops down from it.

@@ -1,4 +1,6 @@
-// Draws the OGConnect app icons and writes them into the two asset catalogs.
+// Draws the OGConnect app icons and writes them into the two asset catalogs: the symbol fills the
+// OG orange tile (../../OG-ICON-DESIGN.md), styled like OGCoda2 and OGScan: blue on the left,
+// green on the right, white in the middle.
 // Run from the project root:  swift Tools/make-icons.swift
 
 import AppKit
@@ -6,12 +8,17 @@ import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
 
-let orange = CGColor(srgbRed: 0.867, green: 0.404, blue: 0.106, alpha: 1)
-let blue = CGColor(srgbRed: 0.16, green: 0.12, blue: 0.95, alpha: 1)
-let blueEdge = CGColor(srgbRed: 0.09, green: 0.05, blue: 0.62, alpha: 1)
-let green = CGColor(srgbRed: 0.45, green: 0.95, blue: 0.22, alpha: 1)
-let greenEdge = CGColor(srgbRed: 0.24, green: 0.62, blue: 0.08, alpha: 1)
-let white = CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
+func hex(_ value: UInt32) -> CGColor {
+    CGColor(srgbRed: CGFloat(value >> 16 & 0xFF) / 255, green: CGFloat(value >> 8 & 0xFF) / 255,
+            blue: CGFloat(value & 0xFF) / 255, alpha: 1)
+}
+
+// The OG background orange, as documented in OG-ICON-DESIGN.md. Change it there first.
+let orange = hex(0xE67E22)
+// Same blue and green as OGCoda2 and OGScan.
+let blue = hex(0x0A84FF)
+let green = hex(0x30D158)
+let white = hex(0xFFFFFF)
 
 func radians(_ degrees: CGFloat) -> CGFloat { degrees * .pi / 180 }
 
@@ -27,48 +34,6 @@ func makeContext(size: Int) -> CGContext {
     return context
 }
 
-/// Strokes a path twice — a darker, slightly wider pass underneath — to give the logo its rim.
-func strokeRimmed(_ context: CGContext, _ path: CGPath, width: CGFloat, color: CGColor, edge: CGColor) {
-    for (lineWidth, lineColor) in [(width + 8, edge), (width, color)] {
-        context.addPath(path)
-        context.setLineWidth(lineWidth)
-        context.setStrokeColor(lineColor)
-        context.strokePath()
-    }
-}
-
-/// The OneGenius mark: a blue power-symbol O interlocked with a green G.
-func drawLogo(_ context: CGContext) {
-    let oCenter = CGPoint(x: 405, y: 255)
-    let gCenter = CGPoint(x: 597, y: 255)
-    let radius: CGFloat = 125
-
-    let o = CGMutablePath()
-    o.addArc(center: oCenter, radius: radius, startAngle: radians(-55), endAngle: radians(235), clockwise: false)
-    o.move(to: CGPoint(x: 405, y: 110))
-    o.addLine(to: CGPoint(x: 405, y: 198))
-
-    let g = CGMutablePath()
-    g.addArc(center: gCenter, radius: radius, startAngle: radians(25), endAngle: radians(333), clockwise: false)
-    g.move(to: CGPoint(x: 652, y: 252))
-    g.addLine(to: CGPoint(x: 750, y: 252))
-
-    strokeRimmed(context, g, width: 32, color: green, edge: greenEdge)
-    strokeRimmed(context, o, width: 34, color: blue, edge: blueEdge)
-
-    // Where the rings cross at the bottom the G passes back over the O, linking them.
-    // The fill runs a little past the rim at each end so the patch blends into the ring below it.
-    context.saveGState()
-    context.setLineCap(.butt)
-    for (width, color, start, end) in [(CGFloat(40), greenEdge, CGFloat(114), CGFloat(158)), (32, green, 111, 161)] {
-        context.addArc(center: gCenter, radius: radius, startAngle: radians(start), endAngle: radians(end), clockwise: false)
-        context.setLineWidth(width)
-        context.setStrokeColor(color)
-        context.strokePath()
-    }
-    context.restoreGState()
-}
-
 /// The classic arrow pointer, with its tip at `tip`.
 func pointerPath(tip: CGPoint, scale: CGFloat) -> CGPath {
     let points: [(CGFloat, CGFloat)] = [(0, 0), (0, 16.4), (4.1, 12.6), (7.0, 19.0), (9.7, 17.8), (6.9, 11.6), (12.3, 11.6)]
@@ -81,13 +46,13 @@ func pointerPath(tip: CGPoint, scale: CGFloat) -> CGPath {
     return path
 }
 
-func fillPointer(_ context: CGContext, tip: CGPoint, scale: CGFloat) {
+func fillPointer(_ context: CGContext, tip: CGPoint, scale: CGFloat, color: CGColor) {
     let path = pointerPath(tip: tip, scale: scale)
     context.addPath(path)
-    context.setFillColor(white)
+    context.setFillColor(color)
     context.fillPath()
     context.addPath(path)
-    context.setStrokeColor(white)
+    context.setStrokeColor(color)
     context.setLineWidth(scale * 0.9)
     context.strokePath()
 }
@@ -95,44 +60,43 @@ func fillPointer(_ context: CGContext, tip: CGPoint, scale: CGFloat) {
 /// iPad app: a Mac window, with its pointer, held inside a tablet.
 func drawClientGlyph(_ context: CGContext) {
     context.setStrokeColor(white)
-    context.setFillColor(white)
-
-    context.setLineWidth(34)
-    context.addPath(CGPath(roundedRect: CGRect(x: 172, y: 480, width: 680, height: 418), cornerWidth: 58, cornerHeight: 58, transform: nil))
+    context.setLineWidth(56)
+    context.addPath(CGPath(roundedRect: CGRect(x: 132, y: 232, width: 760, height: 560), cornerWidth: 74, cornerHeight: 74, transform: nil))
     context.strokePath()
 
     // The Mac window's three title-bar buttons.
-    for x in stride(from: CGFloat(242), through: 342, by: 50) {
-        context.fillEllipse(in: CGRect(x: x - 15, y: 548 - 15, width: 30, height: 30))
+    context.setFillColor(blue)
+    for x in stride(from: CGFloat(226), through: 374, by: 74) {
+        context.fillEllipse(in: CGRect(x: x - 26, y: 322 - 26, width: 52, height: 52))
     }
-    fillPointer(context, tip: CGPoint(x: 470, y: 590), scale: 13.5)
+    fillPointer(context, tip: CGPoint(x: 494, y: 410), scale: 17, color: green)
 }
 
 /// Mac server: a display casting its screen.
 func drawServerGlyph(_ context: CGContext) {
     context.setStrokeColor(white)
-    context.setFillColor(white)
-
-    context.setLineWidth(34)
-    context.addPath(CGPath(roundedRect: CGRect(x: 182, y: 472, width: 660, height: 348), cornerWidth: 46, cornerHeight: 46, transform: nil))
+    context.setLineWidth(56)
+    context.addPath(CGPath(roundedRect: CGRect(x: 132, y: 200, width: 760, height: 500), cornerWidth: 64, cornerHeight: 64, transform: nil))
     context.strokePath()
 
     // Stand.
-    context.move(to: CGPoint(x: 512, y: 838))
-    context.addLine(to: CGPoint(x: 512, y: 892))
-    context.move(to: CGPoint(x: 392, y: 902))
-    context.addLine(to: CGPoint(x: 632, y: 902))
+    context.move(to: CGPoint(x: 512, y: 728))
+    context.addLine(to: CGPoint(x: 512, y: 790))
+    context.move(to: CGPoint(x: 362, y: 812))
+    context.addLine(to: CGPoint(x: 662, y: 812))
     context.strokePath()
 
     // Cast waves spreading from the screen's corner.
-    let origin = CGPoint(x: 252, y: 752)
-    context.fillEllipse(in: CGRect(x: origin.x - 20, y: origin.y - 20, width: 40, height: 40))
-    context.setLineWidth(28)
-    for radius in [CGFloat(78), 146, 214] {
+    let origin = CGPoint(x: 230, y: 608)
+    context.setFillColor(blue)
+    context.fillEllipse(in: CGRect(x: origin.x - 30, y: origin.y - 30, width: 60, height: 60))
+    context.setStrokeColor(blue)
+    context.setLineWidth(44)
+    for radius in [CGFloat(110), 200, 290] {
         context.addArc(center: origin, radius: radius, startAngle: radians(-90), endAngle: radians(0), clockwise: false)
         context.strokePath()
     }
-    fillPointer(context, tip: CGPoint(x: 640, y: 560), scale: 8.5)
+    fillPointer(context, tip: CGPoint(x: 600, y: 300), scale: 14, color: green)
 }
 
 func write(_ image: CGImage, to path: String) {
@@ -147,7 +111,6 @@ func renderIOS(size: Int) -> CGImage {
     let context = makeContext(size: size)
     context.setFillColor(orange)
     context.fill(CGRect(x: 0, y: 0, width: 1024, height: 1024))
-    drawLogo(context)
     drawClientGlyph(context)
     return context.makeImage()!
 }
@@ -171,7 +134,6 @@ func renderMac(size: Int) -> CGImage {
     context.clip()
     context.translateBy(x: tile.minX, y: tile.minY)
     context.scaleBy(x: tile.width / 1024, y: tile.height / 1024)
-    drawLogo(context)
     drawServerGlyph(context)
     context.restoreGState()
     return context.makeImage()!

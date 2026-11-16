@@ -62,6 +62,10 @@ struct WindowInfo: Codable, Identifiable, Hashable {
     var height: Int
     /// True for an item in the Mac's menu bar rather than an app window.
     var isMenuBarItem: Bool?
+    /// True for a whole display rather than one window.
+    var isDisplay: Bool?
+    /// True for the Dock.
+    var isDock: Bool?
 }
 
 /// An app installed on the Mac. The id is only valid until the next app list.

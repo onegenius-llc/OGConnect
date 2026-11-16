@@ -7,9 +7,9 @@ struct StreamError: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
-/// Captures one window and feeds it to the encoder.
+/// Captures one window, menu bar item or display and feeds it to the encoder.
 ///
-/// The capture is the window's rectangle cut out of its display, showing only the owning app's
+/// A window's capture is the window's rectangle cut out of its display, showing only the owning app's
 /// windows. Capturing the bare window instead would hide the app's menus, popovers and sheets,
 /// which are separate windows, and make it impossible to drive remotely.
 final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, InputTarget, @unchecked Sendable {
@@ -28,14 +28,16 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, InputTar
     var onEnded: ((String) -> Void)?
     var isCongested: (() -> Bool)?
 
-    /// The app that owns the streamed window.
-    let pid: pid_t
-    private let windowID: CGWindowID
-    private let app: SCRunningApplication?
-    /// Set when streaming a menu bar item: a fixed patch of the screen with everything in it,
-    /// since whatever the item opens may belong to another app.
-    private let menuBarRegion: CGRect?
-    private let menuBarItemCenter: CGPoint
+    private enum Kind {
+        case window(CGWindowID, SCRunningApplication)
+        /// A fixed patch of the screen with everything in it, since whatever opens there may
+        /// belong to another app: below a menu bar item, clicked to open it, or along the Dock.
+        /// Without an owner, menus are the front app's.
+        case region(CGRect, click: CGPoint?, owner: pid_t?)
+        case display(CGDirectDisplayID)
+    }
+
+    private let kind: Kind
     private let displays: [SCDisplay]
     private let queue = DispatchQueue(label: "com.onegenius.ogconnect.capture", qos: .userInteractive)
     private let encoder = H264Encoder()
@@ -57,33 +59,59 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, InputTar
 
     var captureRect: CGRect { lock.withLock { _captureRect } }
 
-    init(window: SCWindow, info: WindowInfo, content: SCShareableContent) throws {
-        guard let app = window.owningApplication else {
-            throw StreamError("That window can't be shared.")
+    init(entry: CatalogEntry, content: SCShareableContent) throws {
+        let kind: Kind
+        switch entry.target {
+        case let .window(window):
+            guard let app = window.owningApplication else {
+                throw StreamError("That window can't be shared.")
+            }
+            kind = .window(window.windowID, app)
+        case let .menuBarItem(frame, owner):
+            guard let region = MenuBarRegion.rect(around: frame) else {
+                throw StreamError("That menu bar item isn't visible on any display.")
+            }
+            kind = .region(region, click: CGPoint(x: frame.midX, y: frame.midY), owner: owner)
+        case let .dock(region):
+            kind = .region(region, click: nil, owner: nil)
+        case let .display(display):
+            kind = .display(display.displayID)
         }
-        let bounds = Self.windowBounds(window.windowID) ?? window.frame
-        let region = window.windowLayer != 0 ? MenuBarRegion.rect(around: bounds) : nil
-        guard let geometry = Self.geometry(for: region ?? bounds) else {
+        self.kind = kind
+        self.info = entry.info
+        self.displays = content.displays
+        guard let bounds = Self.captureBounds(kind), let geometry = Self.geometry(for: bounds) else {
             throw StreamError("That window isn't visible on any display.")
         }
-        self.info = info
-        self.windowID = window.windowID
-        self.pid = app.processID
-        self.app = app
-        self.menuBarRegion = region
-        self.menuBarItemCenter = CGPoint(x: bounds.midX, y: bounds.midY)
-        self.displays = content.displays
         self.applied = geometry
         self._captureRect = geometry.captureRect
         super.init()
         encoder.onPacket = { [weak self] in self?.onPacket?($0) }
     }
 
+    /// The app whose menus belong with what's being streamed: for a display or the Dock, whichever is in front.
+    var pid: pid_t {
+        switch kind {
+        case let .window(_, app): app.processID
+        case let .region(_, _, owner?): owner
+        case .region, .display: NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
+        }
+    }
+
+    /// The area to capture right now, or nil once it's gone.
+    private static func captureBounds(_ kind: Kind) -> CGRect? {
+        switch kind {
+        case let .window(windowID, _): windowBounds(windowID)
+        case let .region(region, _, _): region
+        case let .display(displayID): CGDisplayIsActive(displayID) != 0 ? CGDisplayBounds(displayID) : nil
+        }
+    }
+
     func start() async throws {
         guard let display = display(applied.displayID) else {
             throw StreamError("That window isn't visible on any display.")
         }
-        if menuBarRegion == nil { bringToFront() }
+        if case .window = kind { bringToFront() }
 
         let stream = SCStream(filter: filter(display), configuration: Self.configuration(applied), delegate: self)
         try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
@@ -99,10 +127,10 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, InputTar
         }
         queue.async { self.startTimer() }
 
-        if menuBarRegion != nil {
+        if case let .region(_, center?, _) = kind {
             // Open the item the way a click on it would, once the stream is up to show the result.
             try? await Task.sleep(for: .milliseconds(300))
-            Self.click(at: menuBarItemCenter)
+            Self.click(at: center)
         }
     }
 
@@ -170,8 +198,12 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, InputTar
     private func tick() {
         guard running else { return }
 
-        guard let bounds = menuBarRegion ?? Self.windowBounds(windowID) else {
-            finish("The window was closed.")
+        guard let bounds = Self.captureBounds(kind) else {
+            if case .display = kind {
+                finish("The display was disconnected.")
+            } else {
+                finish("The window was closed.")
+            }
             return
         }
         if !updating, let geometry = Self.geometry(for: bounds), geometry != applied {
@@ -227,7 +259,7 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, InputTar
     }
 
     private func filter(_ display: SCDisplay) -> SCContentFilter {
-        guard menuBarRegion == nil, let app else {
+        guard case let .window(_, app) = kind else {
             return SCContentFilter(display: display, excludingWindows: [])
         }
         return SCContentFilter(display: display, including: [app], exceptingWindows: [])
@@ -292,8 +324,9 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, InputTar
     // MARK: - InputTarget
 
     func bringToFrontIfNeeded() {
-        // Activating anything would dismiss the menu an item has just opened.
-        guard menuBarRegion == nil else { return }
+        // Activating anything would dismiss the menu an item has just opened, and a display or
+        // the Dock shows every app, so clicks there go to whatever is under them.
+        guard case .window = kind else { return }
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier != pid else { return }
         bringToFront()
         // Give the window server a moment so the event that follows lands on this window.
@@ -301,6 +334,7 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, InputTar
     }
 
     private func bringToFront() {
+        guard case let .window(windowID, _) = kind else { return }
         let appElement = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(appElement, 1)
 

@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		0305F441E85A1E76CB814F77 /* AccessibleMenuBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = D31E3BADACC5B892C47B4D68 /* AccessibleMenuBar.swift */; };
 		0367A084B714CF6429ED4983 /* Keychain.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33F2D08F99A7E93A699F4253 /* Keychain.swift */; };
 		0A2A24155A01EB0F47329D17 /* KeyCodes.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D817B1316CDDB7601390070 /* KeyCodes.swift */; };
 		0A4F8F60105DBBD4B41DF667 /* ClientSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = EF62EEEBD76E1CD6988A5E90 /* ClientSession.swift */; };
@@ -71,6 +72,7 @@
 		B8EDDEE657122226C8DA8C74 /* RemoteSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteSession.swift; sourceTree = "<group>"; };
 		D1D8C2D43D820732AC49F582 /* ScreenUnlocker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenUnlocker.swift; sourceTree = "<group>"; };
 		D2D08A908B381933E033AA03 /* MenuReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuReader.swift; sourceTree = "<group>"; };
+		D31E3BADACC5B892C47B4D68 /* AccessibleMenuBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AccessibleMenuBar.swift; sourceTree = "<group>"; };
 		D563CE52300B885E67A62C56 /* InputInjector.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputInjector.swift; sourceTree = "<group>"; };
 		D81000AE6DF4619000BB8BF2 /* WindowListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowListView.swift; sourceTree = "<group>"; };
 		EF62EEEBD76E1CD6988A5E90 /* ClientSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientSession.swift; sourceTree = "<group>"; };
@@ -90,6 +92,7 @@
 		355DEC551B0F89C191964D45 /* OGConnectServer */ = {
 			isa = PBXGroup;
 			children = (
+				D31E3BADACC5B892C47B4D68 /* AccessibleMenuBar.swift */,
 				5E4014FC08CA18FB4346B79B /* AppCatalog.swift */,
 				836654E482BA235EDF8923D5 /* Assets.xcassets */,
 				EF62EEEBD76E1CD6988A5E90 /* ClientSession.swift */,
@@ -296,6 +299,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				0305F441E85A1E76CB814F77 /* AccessibleMenuBar.swift in Sources */,
 				77FF2D6565A8F1A6E528BC62 /* AppCatalog.swift in Sources */,
 				0A4F8F60105DBBD4B41DF667 /* ClientSession.swift in Sources */,
 				FBF74D18737C4439E6B303DD /* H264Encoder.swift in Sources */,

@@ -8,7 +8,10 @@ struct WindowListView: View {
 
     private let columns = [GridItem(.adaptive(minimum: 260), spacing: 20)]
 
-    private var appWindows: [WindowInfo] { session.windows.filter { $0.isMenuBarItem != true } }
+    private var screens: [WindowInfo] { session.windows.filter { $0.isDisplay == true || $0.isDock == true } }
+    private var appWindows: [WindowInfo] {
+        session.windows.filter { $0.isMenuBarItem != true && $0.isDisplay != true && $0.isDock != true }
+    }
     private var menuBarItems: [WindowInfo] { session.windows.filter { $0.isMenuBarItem == true } }
 
     var body: some View {
@@ -19,20 +22,17 @@ struct WindowListView: View {
             if !menuBarItems.isEmpty {
                 menuBar
             }
-            LazyVGrid(columns: columns, spacing: 20) {
-                ForEach(appWindows) { window in
-                    NavigationLink(value: Route.viewer(window)) {
-                        WindowCard(window: window, thumbnail: session.thumbnails[window.id])
-                    }
-                    .buttonStyle(.plain)
-                }
+            if !screens.isEmpty {
+                section("Screens", screens)
             }
-            .padding(20)
+            if !appWindows.isEmpty {
+                section(screens.isEmpty ? nil : "Windows", appWindows)
+            }
         }
         .overlay {
             if session.isLocked {
                 LockedView(session: session)
-            } else if session.windows.isEmpty {
+            } else if appWindows.isEmpty && menuBarItems.isEmpty && screens.isEmpty {
                 if session.isLoadingWindows {
                     ProgressView("Loading windows…")
                 } else {
@@ -63,6 +63,27 @@ struct WindowListView: View {
             AppPickerView(session: session)
         }
         .onAppear { session.refreshWindows() }
+    }
+
+    private func section(_ title: String?, _ windows: [WindowInfo]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let title {
+                Text(title)
+                    .font(.headline)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 16)
+            }
+            LazyVGrid(columns: columns, spacing: 20) {
+                ForEach(windows) { window in
+                    NavigationLink(value: Route.viewer(window)) {
+                        WindowCard(window: window, thumbnail: session.thumbnails[window.id])
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, title == nil ? 20 : 12)
+        }
     }
 
     /// The Mac's menu bar items. Opening one clicks it on the Mac and shows what drops down.
@@ -194,7 +215,7 @@ private struct WindowCard: View {
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                         .padding(8)
                 } else {
-                    Image(systemName: "macwindow")
+                    Image(systemName: window.isDock == true ? "dock.rectangle" : window.isDisplay == true ? "display" : "macwindow")
                         .font(.largeTitle)
                         .foregroundStyle(.tertiary)
                 }

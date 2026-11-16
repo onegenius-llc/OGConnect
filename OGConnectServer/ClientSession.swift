@@ -32,6 +32,8 @@ final class ClientSession {
     private let conn: OGConnection
     private let router = InputRouter()
     private var content: SCShareableContent?
+    /// What the client was last offered, by ID.
+    private var entries: [UInt32: CatalogEntry] = [:]
     private var streamer: WindowStreamer?
     private var streamGeneration = 0
     private var closed = false
@@ -217,8 +219,10 @@ final class ClientSession {
         Task {
             do {
                 let content = try await WindowCatalog.content()
+                let entries = await WindowCatalog.entries(in: content)
                 self.content = content
-                conn.send(.windowList, json: WindowCatalog.windows(in: content))
+                self.entries = Dictionary(entries.map { ($0.info.id, $0) }, uniquingKeysWith: { first, _ in first })
+                conn.send(.windowList, json: entries.map(\.info))
             } catch {
                 conn.send(.windowList, json: [WindowInfo]())
                 conn.send(.error, json: TextMessage(message: Self.describe(error)))
@@ -227,9 +231,9 @@ final class ClientSession {
     }
 
     private func sendThumbnail(_ request: ThumbnailRequest) {
-        guard let content, let window = content.windows.first(where: { $0.windowID == request.windowID }) else { return }
+        guard let content, let entry = entries[request.windowID] else { return }
         Task {
-            guard let jpeg = await WindowCatalog.thumbnail(of: window, in: content, maxDimension: min(request.maxDimension, 1024)) else { return }
+            guard let jpeg = await WindowCatalog.thumbnail(of: entry, in: content, maxDimension: min(request.maxDimension, 1024)) else { return }
             conn.send(.thumbnail, ThumbnailPayload.encode(windowID: request.windowID, jpeg: jpeg))
         }
     }
@@ -246,13 +250,13 @@ final class ClientSession {
                     throw StreamError(PowerManager.lockedMessage)
                 }
                 let content = try await WindowCatalog.content()
-                self.content = content
-                guard let window = content.windows.first(where: { $0.windowID == request.windowID }),
-                      let info = WindowCatalog.windows(in: content).first(where: { $0.id == request.windowID }) else {
+                // Look again rather than use the listing: windows and menu bar items move.
+                guard let entry = await WindowCatalog.entries(in: content).first(where: { $0.info.id == request.windowID }) else {
                     throw StreamError("That window is no longer available.")
                 }
+                let info = entry.info
 
-                let streamer = try WindowStreamer(window: window, info: info, content: content)
+                let streamer = try WindowStreamer(entry: entry, content: content)
                 let conn = self.conn
                 streamer.onPacket = { conn.send(.videoFrame, $0) }
                 streamer.isCongested = { conn.pendingSends > 4 }

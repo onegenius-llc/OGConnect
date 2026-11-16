@@ -52,7 +52,10 @@ struct ViewerView: View {
                         Label("Menus", systemImage: "menubar.rectangle")
                     }
                     .popover(isPresented: $state.menuVisible) {
-                        MenuBrowser(session: session, appName: window.appName) { state.menuVisible = false }
+                        // On a whole screen or the Dock the menus are the front app's, whichever that is.
+                        MenuBrowser(session: session, appName: window.isDisplay == true || window.isDock == true ? "Menus" : window.appName) {
+                            state.menuVisible = false
+                        }
                     }
 
                     Button {

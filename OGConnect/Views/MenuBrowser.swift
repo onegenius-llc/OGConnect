@@ -9,20 +9,22 @@ private struct MenuDestination: Hashable {
 /// Each level is fetched when it's opened, so enabled states and checkmarks are current.
 ///
 /// With `itemID` it's a menu bar item's menu instead. If the item shows a popover rather than a
-/// menu, `opensWindow` is called so it can be shown as a stream.
+/// menu, `opensWindow` is called so it can be shown as a stream. With `dockItem` it's a Dock item's menu.
 struct MenuBrowser: View {
     @ObservedObject var session: RemoteSession
     let appName: String
     var itemID: UInt32?
+    var dockItem: DockItem?
     let dismiss: () -> Void
     var opensWindow: (() -> Void)?
 
     var body: some View {
         NavigationStack {
-            MenuLevel(session: session, itemID: itemID, path: [], title: appName, dismiss: dismiss, opensWindow: opensWindow)
+            MenuLevel(session: session, itemID: itemID, dockItem: dockItem, path: [], title: appName,
+                      dismiss: dismiss, opensWindow: opensWindow)
                 .navigationDestination(for: MenuDestination.self) { destination in
-                    MenuLevel(session: session, itemID: itemID, path: destination.path, title: destination.title,
-                              dismiss: dismiss, opensWindow: nil)
+                    MenuLevel(session: session, itemID: itemID, dockItem: dockItem, path: destination.path,
+                              title: destination.title, dismiss: dismiss, opensWindow: nil)
                 }
         }
         .frame(minWidth: 360, idealWidth: 380, minHeight: 520, idealHeight: 620)
@@ -32,12 +34,13 @@ struct MenuBrowser: View {
 private struct MenuLevel: View {
     @ObservedObject var session: RemoteSession
     let itemID: UInt32?
+    let dockItem: DockItem?
     let path: [Int]
     let title: String
     let dismiss: () -> Void
     let opensWindow: (() -> Void)?
 
-    private var key: MenuKey { MenuKey(itemID: itemID, path: path) }
+    private var key: MenuKey { MenuKey(itemID: itemID, dockItemID: dockItem?.id, path: path) }
 
     /// Items split into groups wherever the Mac menu has a separator line.
     private var groups: [[MenuItemInfo]] {
@@ -71,10 +74,10 @@ private struct MenuLevel: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            // A menu bar item's menu may have to be opened on the Mac to be read, so it's read
-            // once; the shared app's menus are read again each time, to stay current.
-            if itemID == nil || session.menus[key] == nil {
-                session.requestMenu(path: path, itemID: itemID)
+            // A menu bar item's or Dock item's menu has to be opened on the Mac to be read, so it's
+            // read once; the shared app's menus are read again each time, to stay current.
+            if (itemID == nil && dockItem == nil) || session.menus[key] == nil {
+                session.requestMenu(path: path, itemID: itemID, dockItem: dockItem)
             }
         }
         .onChange(of: session.menus[key]?.opensWindow) { _, opens in
@@ -91,7 +94,7 @@ private struct MenuLevel: View {
             .disabled(!item.enabled)
         } else {
             Button {
-                session.performMenu(path: path + [item.index], title: item.title, itemID: itemID)
+                session.performMenu(path: path + [item.index], title: item.title, itemID: itemID, dockItem: dockItem)
                 dismiss()
             } label: {
                 HStack {

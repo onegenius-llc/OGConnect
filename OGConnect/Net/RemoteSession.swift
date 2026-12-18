@@ -2,9 +2,10 @@ import Foundation
 import Network
 import UIKit
 
-/// Names a menu listing: a level of the shared app's menu bar, or of a menu bar item's menu.
+/// Names a menu listing: a level of the shared app's menu bar, or of a menu bar item's or Dock item's menu.
 struct MenuKey: Hashable {
     var itemID: UInt32?
+    var dockItemID: String?
     var path: [Int]
 }
 
@@ -30,6 +31,18 @@ final class RemoteSession: ObservableObject {
     @Published private(set) var menus: [MenuKey: MenuListing] = [:]
     /// What the server said it's streaming, with a menu bar item's popover at its real size.
     @Published private(set) var streamInfo: WindowInfo?
+    @Published private(set) var dock: DockListing?
+    /// Dock and folder icons, by `DockItem.id`.
+    @Published private(set) var dockIcons: [String: UIImage] = [:]
+    private var requestedDockIcons = Set<String>()
+    /// Folder contents, by folder URL.
+    @Published private(set) var folders: [String: FolderListing] = [:]
+    /// The latest answer to opening a Dock item; `dockOpenedCount` changes with each one.
+    @Published private(set) var dockOpened: DockOpened?
+    @Published private(set) var dockOpenedCount = 0
+
+    /// Whether the server can list the Dock, rather than only show it as a picture.
+    var supportsDock: Bool { (hello?.version ?? 1) >= 2 }
 
     let renderer = VideoRenderer()
     /// The connection dropped after it was established.
@@ -116,12 +129,37 @@ final class RemoteSession: ObservableObject {
         menus = [:]
     }
 
-    func requestMenu(path: [Int], itemID: UInt32? = nil) {
-        conn?.send(.menuRequest, json: MenuRequest(path: path, itemID: itemID))
+    func requestMenu(path: [Int], itemID: UInt32? = nil, dockItem: DockItem? = nil) {
+        conn?.send(.menuRequest, json: MenuRequest(path: path, itemID: itemID, dockItem: dockItem))
     }
 
-    func performMenu(path: [Int], title: String, itemID: UInt32? = nil) {
-        conn?.send(.menuAction, json: MenuAction(path: path, title: title, itemID: itemID))
+    func performMenu(path: [Int], title: String, itemID: UInt32? = nil, dockItem: DockItem? = nil) {
+        conn?.send(.menuAction, json: MenuAction(path: path, title: title, itemID: itemID, dockItem: dockItem))
+    }
+
+    // MARK: Dock
+
+    func refreshDock() {
+        conn?.send(.listDock)
+    }
+
+    func requestDockIcon(_ item: DockItem) {
+        guard requestedDockIcons.insert(item.id).inserted else { return }
+        conn?.send(.dockIconRequest, json: item)
+    }
+
+    /// Opens the item on the Mac; `dockOpened` says what it showed.
+    func openDockItem(_ item: DockItem) {
+        conn?.send(.openDockItem, json: item)
+        // It may well have opened or closed windows, so have the list up to date on the way back.
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            refreshWindows()
+        }
+    }
+
+    func requestFolder(_ url: String) {
+        conn?.send(.folderRequest, json: FolderRequest(url: url))
     }
 
     /// Asks the server to type the Mac account password into its lock screen.
@@ -214,7 +252,19 @@ final class RemoteSession: ObservableObject {
             appIcons[id] = image
         case .menu:
             guard let listing = try? decoder.decode(MenuListing.self, from: payload) else { return }
-            menus[MenuKey(itemID: listing.itemID, path: listing.path)] = listing
+            menus[MenuKey(itemID: listing.itemID, dockItemID: listing.dockItemID, path: listing.path)] = listing
+        case .dockList:
+            dock = try? decoder.decode(DockListing.self, from: payload)
+        case .dockIcon:
+            guard let (key, png) = KeyedPayload.decode(payload), let image = UIImage(data: png) else { return }
+            dockIcons[key] = image
+        case .dockOpened:
+            guard let opened = try? decoder.decode(DockOpened.self, from: payload) else { return }
+            dockOpened = opened
+            dockOpenedCount += 1
+        case .folderListing:
+            guard let listing = try? decoder.decode(FolderListing.self, from: payload) else { return }
+            folders[listing.url] = listing
         case .streamStarted:
             streamInfo = try? decoder.decode(WindowInfo.self, from: payload)
         case .lockState:

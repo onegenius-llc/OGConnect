@@ -44,7 +44,11 @@ enum AppCatalog {
 
     /// The app's icon as PNG data. Uses AppKit drawing, so call it on the main thread.
     static func icon(for url: URL, size: Int = 128) -> Data? {
-        let image = NSWorkspace.shared.icon(forFile: url.path)
+        png(NSWorkspace.shared.icon(forFile: url.path), size: size)
+    }
+
+    /// The image drawn into a square of `size` pixels, as PNG data. Call on the main thread.
+    static func png(_ image: NSImage, size: Int) -> Data? {
         guard let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: size, pixelsHigh: size,
                                             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
                                             colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { return nil }

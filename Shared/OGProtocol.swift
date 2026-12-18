@@ -1,7 +1,8 @@
 import Foundation
 
 enum OGProtocol {
-    static let version = 1
+    /// 2 added the Dock messages.
+    static let version = 2
     static let defaultPort: UInt16 = 5959
     static let maxMessageSize = 32 * 1024 * 1024
 }
@@ -32,6 +33,14 @@ enum OGMessageType: UInt8 {
     case appIconRequest = 21   // C→S AppRequest
     case appIcon = 22          // S→C binary: UInt32 app id + PNG
     case launchApp = 23        // C→S AppRequest
+    case listDock = 24         // C→S empty
+    case dockList = 25         // S→C DockListing
+    case dockIconRequest = 26  // C→S DockItem
+    case dockIcon = 27         // S→C binary: KeyedPayload, keyed by DockItem.id
+    case openDockItem = 28     // C→S DockItem
+    case dockOpened = 29       // S→C DockOpened
+    case folderRequest = 30    // C→S FolderRequest
+    case folderListing = 31    // S→C FolderListing
 }
 
 struct ServerHello: Codable {
@@ -92,6 +101,71 @@ struct TextMessage: Codable {
     var message: String
 }
 
+/// Something in the Dock, or in one of the Dock's folders. It's identified by what it is rather
+/// than by a number, so it can be found again after the Dock changes or the connection is remade.
+struct DockItem: Codable, Identifiable, Hashable {
+    enum Kind: String, Codable {
+        case app, folder, file, link, window, trash, other
+    }
+
+    var kind: Kind
+    var title: String
+    /// A file URL for apps, folders and files; the address for links.
+    var url: String?
+    var isRunning: Bool?
+    /// The text on its badge, like a count of unread messages.
+    var badge: String?
+    /// Tells apart items that would otherwise be the same, like two minimized windows with one title.
+    var occurrence: Int?
+
+    var id: String { "\(kind.rawValue)|\(url ?? "")|\(title)|\(occurrence ?? 0)" }
+}
+
+/// The Dock's items in order, in the groups its separators make.
+struct DockListing: Codable {
+    var groups: [[DockItem]]
+}
+
+/// What opening a Dock item put on screen, so the client can go straight to it.
+struct DockOpened: Codable {
+    var itemID: String
+    /// The windows it opened or brought forward, front-most first.
+    var windows: [WindowInfo]
+    var error: String?
+}
+
+/// Asks for what's in a folder, by file URL.
+struct FolderRequest: Codable {
+    var url: String
+}
+
+struct FolderListing: Codable {
+    var url: String
+    var items: [DockItem]
+    var error: String?
+}
+
+/// Binary payload: `[UInt16 key length][key UTF-8][data]`.
+enum KeyedPayload {
+    static func encode(key: String, data: Data) -> Data {
+        let keyData = Data(key.utf8.prefix(Int(UInt16.max)))
+        var out = Data(capacity: keyData.count + data.count + 2)
+        out.append(UInt8(keyData.count >> 8))
+        out.append(UInt8(keyData.count & 0xFF))
+        out.append(keyData)
+        out.append(data)
+        return out
+    }
+
+    static func decode(_ payload: Data) -> (key: String, data: Data)? {
+        let bytes = Data(payload)
+        guard bytes.count >= 2 else { return nil }
+        let length = Int(bytes[0]) << 8 | Int(bytes[1])
+        guard bytes.count >= 2 + length, let key = String(data: bytes.subdata(in: 2..<2 + length), encoding: .utf8) else { return nil }
+        return (key, bytes.subdata(in: 2 + length..<bytes.count))
+    }
+}
+
 /// One entry in the streamed app's menu bar or in one of its menus.
 struct MenuItemInfo: Codable, Identifiable, Hashable {
     /// Position within its menu; with the parent's path this identifies the item.
@@ -107,11 +181,12 @@ struct MenuItemInfo: Codable, Identifiable, Hashable {
 }
 
 /// Asks for the items under `path`; an empty path is the menu bar itself.
-/// With `itemID`, the menu is a menu bar item's (one the window list offered), and an empty
-/// path is the menu itself.
+/// With `itemID`, the menu is a menu bar item's (one the window list offered), and with
+/// `dockItem` a Dock item's; for both, an empty path is the menu itself.
 struct MenuRequest: Codable {
     var path: [Int]
     var itemID: UInt32?
+    var dockItem: DockItem?
 }
 
 struct MenuListing: Codable {
@@ -122,12 +197,15 @@ struct MenuListing: Codable {
     /// The menu bar item shows a popover or window rather than a menu, and the server has opened
     /// it: stream the item to show it.
     var opensWindow: Bool?
+    /// The `DockItem.id` of the Dock item whose menu this is.
+    var dockItemID: String?
 }
 
 struct MenuAction: Codable {
     var path: [Int]
     var title: String
     var itemID: UInt32?
+    var dockItem: DockItem?
 }
 
 struct Modifiers: OptionSet, Codable, Hashable {

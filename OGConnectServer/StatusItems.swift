@@ -146,7 +146,7 @@ enum StatusItemMenu {
         children(of: item).first { string($0, kAXRoleAttribute) == kAXMenuRole }
     }
 
-    private static func tree(of menu: AXUIElement) -> MenuTree {
+    static func tree(of menu: AXUIElement) -> MenuTree {
         var tree: MenuTree = [:]
         var budget = 400
         func read(_ menu: AXUIElement, path: [Int]) {
@@ -166,13 +166,13 @@ enum StatusItemMenu {
         return tree
     }
 
-    private static func children(of element: AXUIElement) -> [AXUIElement] {
+    static func children(of element: AXUIElement) -> [AXUIElement] {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, kAXChildrenAttribute as CFString, &value) == .success else { return [] }
         return value as? [AXUIElement] ?? []
     }
 
-    private static func string(_ element: AXUIElement, _ attribute: String) -> String? {
+    static func string(_ element: AXUIElement, _ attribute: String) -> String? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(element, attribute as CFString, &value) == .success else { return nil }
         return value as? String

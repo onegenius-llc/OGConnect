@@ -88,7 +88,8 @@ struct WindowListView: View {
             }
             LazyVGrid(columns: columns, spacing: 20) {
                 ForEach(windows) { window in
-                    NavigationLink(value: Route.viewer(window)) {
+                    // The Dock is shown as icons of its own, by a server that can list it.
+                    NavigationLink(value: window.isDock == true && session.supportsDock ? Route.dock : Route.viewer(window)) {
                         WindowCard(window: window, thumbnail: session.thumbnails[window.id])
                     }
                     .buttonStyle(.plain)

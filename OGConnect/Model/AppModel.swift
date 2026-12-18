@@ -14,6 +14,8 @@ struct SavedConnection: Codable, Identifiable, Hashable {
 enum Route: Hashable {
     case windows
     case viewer(WindowInfo)
+    case dock
+    case dockFolder(DockItem)
 }
 
 struct PasswordPrompt: Identifiable {
@@ -229,7 +231,10 @@ final class AppModel: ObservableObject {
     /// The server refused a request or the stream ended; the connection itself is still good.
     private func sessionFailed(_ failed: RemoteSession?, message: String?) {
         guard let failed, failed === session else { return }
-        if path.count > 1 { path = [.windows] }
+        // Back to where the window was opened from: the window list, the Dock or one of its folders.
+        if let viewer = path.firstIndex(where: { if case .viewer = $0 { true } else { false } }) {
+            path = viewer > 0 ? Array(path[..<viewer]) : [.windows]
+        }
         if let message { alertMessage = message }
     }
 }

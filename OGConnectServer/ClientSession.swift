@@ -41,6 +41,8 @@ final class ClientSession {
     private var apps: [AppCatalog.Entry] = []
     /// Menu bar items' menus as last read, by item ID, for answering requests for their submenus.
     private var statusMenus: [UInt32: MenuTree] = [:]
+    /// Dock items' menus as last read, by `DockItem.id`, for answering requests for their submenus.
+    private var dockMenus: [String: MenuTree] = [:]
     /// A popover a menu bar item opened when its menu was asked for, waiting for the stream that shows it.
     private var heldPopover: (itemID: UInt32, popover: StatusPopover)?
 
@@ -173,6 +175,20 @@ final class ClientSession {
         case .menuAction:
             guard let action = try? JSONDecoder().decode(MenuAction.self, from: payload) else { return }
             performMenu(action)
+        case .listDock:
+            let conn = self.conn
+            DockItems.queue.async { conn.send(.dockList, json: DockItems.listing()) }
+        case .dockIconRequest:
+            guard let item = try? JSONDecoder().decode(DockItem.self, from: payload),
+                  let png = DockItems.icon(for: item) else { return }
+            conn.send(.dockIcon, KeyedPayload.encode(key: item.id, data: png))
+        case .openDockItem:
+            guard let item = try? JSONDecoder().decode(DockItem.self, from: payload) else { return }
+            openDockItem(item)
+        case .folderRequest:
+            guard let request = try? JSONDecoder().decode(FolderRequest.self, from: payload) else { return }
+            let conn = self.conn
+            DispatchQueue.global(qos: .userInitiated).async { conn.send(.folderListing, json: DockItems.folder(request.url)) }
         default:
             break
         }
@@ -187,7 +203,52 @@ final class ClientSession {
         conn.send(.appList, json: list)
     }
 
+    private func openDockItem(_ item: DockItem) {
+        let conn = self.conn
+        guard Permissions.accessibility else {
+            conn.send(.dockOpened, json: DockOpened(itemID: item.id, windows: [],
+                                                    error: "OGConnect Server needs Accessibility permission on the Mac to use the Dock."))
+            return
+        }
+        PowerManager.wakeDisplay()
+        DockItems.queue.async { conn.send(.dockOpened, json: DockItems.open(item)) }
+    }
+
+    /// A Dock item's menu, read whole when its top level is asked for; submenus come from that.
+    private func sendDockMenu(_ request: MenuRequest, item: DockItem) {
+        let conn = self.conn
+        func reply(_ items: [MenuItemInfo], error: String? = nil) {
+            conn.send(.menu, json: MenuListing(path: request.path, items: items, error: error, dockItemID: item.id))
+        }
+        guard Permissions.accessibility else {
+            reply([], error: "OGConnect Server needs Accessibility permission on the Mac to read Dock menus.")
+            return
+        }
+        if !request.path.isEmpty, let tree = dockMenus[item.id] {
+            reply(tree[request.path] ?? [])
+            return
+        }
+        DockItems.queue.async {
+            let result = DockItems.menu(for: item)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    switch result {
+                    case let .success(tree):
+                        self.dockMenus[item.id] = tree
+                        reply(tree[request.path] ?? [])
+                    case let .failure(failure):
+                        reply([], error: failure.message)
+                    }
+                }
+            }
+        }
+    }
+
     private func sendMenu(_ request: MenuRequest) {
+        if let item = request.dockItem {
+            sendDockMenu(request, item: item)
+            return
+        }
         if let itemID = request.itemID {
             sendStatusMenu(request, itemID: itemID)
             return
@@ -212,6 +273,18 @@ final class ClientSession {
     }
 
     private func performMenu(_ action: MenuAction) {
+        if let item = action.dockItem {
+            let conn = self.conn
+            DockItems.queue.async {
+                // If the entry opens a window, like New Window, say which so the client can show it.
+                guard let watch = DockItems.press(item, path: action.path, title: action.title) else { return }
+                let windows = watch.wait(newOnly: true)
+                if !windows.isEmpty {
+                    conn.send(.dockOpened, json: DockOpened(itemID: item.id, windows: windows))
+                }
+            }
+            return
+        }
         if let itemID = action.itemID {
             guard case let .menuBarItem(_, owner, key?)? = entries[itemID]?.target else { return }
             StatusItemMenu.queue.async {

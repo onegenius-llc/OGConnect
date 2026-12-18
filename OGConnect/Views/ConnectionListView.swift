@@ -42,6 +42,10 @@ struct ConnectionListView: View {
                         WindowListView(session: session, title: model.activeConnection?.displayName ?? "Windows")
                     case .viewer(let window):
                         ViewerView(session: session, window: window)
+                    case .dock:
+                        DockView(session: session)
+                    case .dockFolder(let folder):
+                        DockFolderView(session: session, folder: folder)
                     }
                 }
             }

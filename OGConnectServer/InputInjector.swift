@@ -136,11 +136,35 @@ final class InputInjector {
                 tap(key.keyCode, mods: key.shift ? mods.union(.shift) : mods)
             } else {
                 let string = mods.contains(.shift) ? String(character).uppercased() : String(character)
-                postUnicode(string)
+                if string.count == 1, let key = KeyMap.usKey(for: Character(string)) {
+                    typeKey(key, text: string)
+                } else {
+                    postUnicode(string)
+                }
             }
         }
     }
 
+    /// Types a character with its real key, pressing Shift around it when needed, as a keyboard would.
+    /// Screen Sharing and other VNC viewers send the key code to the other computer and ignore the
+    /// character, so a Unicode-only event would arrive there as whatever key it claims to be.
+    /// The character is attached too, so apps on this Mac get it right whatever the keyboard layout.
+    private func typeKey(_ key: (keyCode: UInt16, shift: Bool), text: String) {
+        let shiftKey: UInt16 = 0x38
+        let mods: Modifiers = key.shift ? .shift : []
+        if key.shift { postKey(shiftKey, down: true, mods: .shift) }
+        let units = Array(text.utf16)
+        for down in [true, false] {
+            guard let event = CGEvent(keyboardEventSource: source, virtualKey: key.keyCode, keyDown: down) else { continue }
+            event.keyboardSetUnicodeString(stringLength: units.count, unicodeString: units)
+            apply(mods, to: event)
+            event.post(tap: .cghidEventTap)
+        }
+        if key.shift { postKey(shiftKey, down: false, mods: []) }
+    }
+
+    /// For characters no key on a US keyboard types (accents, emoji). Apps on this Mac get the
+    /// character, but a VNC viewer can't pass it on.
     private func postUnicode(_ string: String) {
         let units = Array(string.utf16)
         for down in [true, false] {

@@ -6,7 +6,7 @@ import UIKit
 /// Touch:    tap = click · two-finger tap = right-click · drag = move pointer ·
 ///           long-press then drag = click-and-drag · two-finger drag = scroll
 /// Pointer:  behaves like a mouse plugged into the Mac.
-final class RemoteVideoView: UIView, UIKeyInput, UIPointerInteractionDelegate {
+final class RemoteVideoView: UIView, UITextInput, UIPointerInteractionDelegate {
     private final class VideoLayerView: UIView {
         override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
     }
@@ -29,7 +29,10 @@ final class RemoteVideoView: UIView, UIKeyInput, UIPointerInteractionDelegate {
 
     var softKeyboardEnabled = false {
         didSet {
-            if softKeyboardEnabled != oldValue { reloadInputViews() }
+            if softKeyboardEnabled != oldValue {
+                resetTypingContext()
+                reloadInputViews()
+            }
         }
     }
 
@@ -77,6 +80,7 @@ final class RemoteVideoView: UIView, UIKeyInput, UIPointerInteractionDelegate {
             becomeFirstResponder()
         } else {
             releaseAllKeys()
+            resetTypingContext()
         }
     }
 
@@ -168,6 +172,7 @@ final class RemoteVideoView: UIView, UIKeyInput, UIPointerInteractionDelegate {
         guard let point = normalized(gesture.location(in: self)) else { return }
         switch gesture.state {
         case .began:
+            resetTypingContext()
             isTouchDragging = true
             UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             sendInput?(.move(x: point.x, y: point.y, mods: modifiers))
@@ -202,6 +207,7 @@ final class RemoteVideoView: UIView, UIKeyInput, UIPointerInteractionDelegate {
     }
 
     private func click(button: Int, clicks: Int, at point: (x: Double, y: Double)) {
+        resetTypingContext()
         let mods = modifiers
         sendInput?(.move(x: point.x, y: point.y, mods: mods))
         sendInput?(.button(button, down: true, clicks: clicks, x: point.x, y: point.y, mods: mods))
@@ -218,6 +224,7 @@ final class RemoteVideoView: UIView, UIKeyInput, UIPointerInteractionDelegate {
             return
         }
         let button = event?.buttonMask.contains(.secondary) == true ? 1 : 0
+        resetTypingContext()
         pointerButton = button
         sendInput?(.move(x: point.x, y: point.y, mods: modifiers))
         sendInput?(.button(button, down: true, clicks: touch.tapCount, x: point.x, y: point.y, mods: modifiers))
@@ -272,6 +279,7 @@ final class RemoteVideoView: UIView, UIKeyInput, UIPointerInteractionDelegate {
                 heldModifierKeys[key.keyCode] = modifier
                 sendInput?(.key(keyCode, down: true, mods: modifiers))
             } else {
+                resetTypingContext()
                 sendInput?(.key(keyCode, down: true, mods: modifiers))
                 startRepeating(key.keyCode, keyCode: keyCode)
             }
@@ -349,22 +357,235 @@ final class RemoteVideoView: UIView, UIKeyInput, UIPointerInteractionDelegate {
 
     var hasText: Bool { true }
 
-    func insertText(_ text: String) {
-        sendInput?(.text(text, mods: modifiers))
-        consumeStickyModifiers?()
-    }
-
-    func deleteBackward() {
-        sendInput?(.key(KeyCodes.delete, down: true, mods: modifiers))
-        sendInput?(.key(KeyCodes.delete, down: false, mods: modifiers))
-        consumeStickyModifiers?()
-    }
-
     var autocorrectionType: UITextAutocorrectionType = .no
     var autocapitalizationType: UITextAutocapitalizationType = .none
     var spellCheckingType: UITextSpellCheckingType = .no
     var smartQuotesType: UITextSmartQuotesType = .no
     var smartDashesType: UITextSmartDashesType = .no
     var smartInsertDeleteType: UITextSmartInsertDeleteType = .no
-    var keyboardType: UIKeyboardType = .asciiCapable
+    // The ASCII keyboard has no dictation key.
+    var keyboardType: UIKeyboardType = .default
+
+    // MARK: - Text input (typing and dictation)
+    //
+    // Dictation only works in a full text input, which it edits as it goes: it replaces words as it
+    // hears more and marks text it isn't sure of yet. `document` is a local copy of what has been
+    // typed since the Mac's text cursor last moved, and every change to it is typed on the Mac as
+    // backspaces plus new characters. Marked text isn't sent until it's settled.
+
+    weak var inputDelegate: UITextInputDelegate?
+    lazy var tokenizer: UITextInputTokenizer = UITextInputStringTokenizer(textInput: self)
+    var markedTextStyle: [NSAttributedString.Key: Any]?
+
+    /// Typed text, then any marked text at the end. Offsets are UTF-16, as UIKit expects.
+    private var document = ""
+    private var markedRange: NSRange?
+    /// The part of `document` already typed on the Mac.
+    private var sentText = ""
+
+    private var documentLength: Int { document.utf16.count }
+
+    func insertText(_ text: String) {
+        // With ⌘, ⌃ or ⌥ latched this is a shortcut, not text.
+        if !modifiers.isDisjoint(with: [.command, .control, .option]) {
+            resetTypingContext()
+            sendInput?(.text(text, mods: modifiers))
+            consumeStickyModifiers?()
+            return
+        }
+        edit(markedRange ?? NSRange(location: documentLength, length: 0), with: text)
+        markedRange = nil
+        sendChanges()
+        // Return usually means the text was used (a command run, a message sent); start afresh.
+        if text.contains("\n") { resetTypingContext() }
+    }
+
+    func deleteBackward() {
+        if let marked = markedRange, marked.length > 0 {
+            let marked = (document as NSString).substring(with: marked)
+            setMarkedText(String(marked.dropLast()), selectedRange: NSRange())
+        } else if !document.isEmpty {
+            document.removeLast()
+            sendChanges()
+        } else {
+            // Deleting text that was there before; the Mac has it, so just press the key.
+            sendInput?(.key(KeyCodes.delete, down: true, mods: modifiers))
+            sendInput?(.key(KeyCodes.delete, down: false, mods: modifiers))
+            consumeStickyModifiers?()
+        }
+    }
+
+    func replace(_ range: UITextRange, withText text: String) {
+        guard let range = nsRange(range) else { return }
+        edit(range, with: text)
+        markedRange = nil
+        sendChanges()
+    }
+
+    func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        let text = markedText ?? ""
+        let range = markedRange ?? NSRange(location: documentLength, length: 0)
+        edit(range, with: text)
+        markedRange = text.isEmpty ? nil : NSRange(location: range.location, length: text.utf16.count)
+        sendChanges()
+    }
+
+    func unmarkText() {
+        markedRange = nil
+        sendChanges()
+    }
+
+    /// Forgets the local copy, because the Mac's text cursor moved (a click, a key) or the text was used.
+    func resetTypingContext() {
+        guard !document.isEmpty || markedRange != nil || !sentText.isEmpty else { return }
+        inputDelegate?.selectionWillChange(self)
+        inputDelegate?.textWillChange(self)
+        document = ""
+        markedRange = nil
+        sentText = ""
+        inputDelegate?.textDidChange(self)
+        inputDelegate?.selectionDidChange(self)
+    }
+
+    private func edit(_ range: NSRange, with text: String) {
+        let length = documentLength
+        let location = min(max(range.location, 0), length)
+        let clamped = NSRange(location: location, length: min(max(range.length, 0), length - location))
+        document = (document as NSString).replacingCharacters(in: clamped, with: text)
+    }
+
+    /// Types the difference between what the Mac has and the settled text: backspaces over whatever
+    /// changed at the end, then the new characters.
+    private func sendChanges() {
+        var settled = document
+        if let marked = markedRange, NSMaxRange(marked) <= documentLength {
+            settled = (document as NSString).replacingCharacters(in: marked, with: "")
+        }
+        let old = Array(sentText)
+        let new = Array(settled)
+        var common = 0
+        while common < old.count, common < new.count, old[common] == new[common] { common += 1 }
+        let deletes = old.count - common
+        let inserted = String(new[common...])
+        guard deletes > 0 || !inserted.isEmpty else { return }
+
+        let mods = modifiers
+        for _ in 0..<deletes {
+            sendInput?(.key(KeyCodes.delete, down: true, mods: mods))
+            sendInput?(.key(KeyCodes.delete, down: false, mods: mods))
+        }
+        if !inserted.isEmpty { sendInput?(.text(inserted, mods: mods)) }
+        sentText = settled
+        consumeStickyModifiers?()
+    }
+
+    // MARK: Positions and ranges
+
+    private final class Position: UITextPosition {
+        let offset: Int
+        init(_ offset: Int) { self.offset = offset }
+    }
+
+    private final class Range: UITextRange {
+        let from: Position
+        let to: Position
+        init(_ from: Int, _ to: Int) {
+            self.from = Position(min(from, to))
+            self.to = Position(max(from, to))
+        }
+        override var start: UITextPosition { from }
+        override var end: UITextPosition { to }
+        override var isEmpty: Bool { from.offset == to.offset }
+    }
+
+    private func offset(_ position: UITextPosition) -> Int? {
+        (position as? Position).map { min(max($0.offset, 0), documentLength) }
+    }
+
+    private func nsRange(_ range: UITextRange) -> NSRange? {
+        guard let start = offset(range.start), let end = offset(range.end) else { return nil }
+        return NSRange(location: start, length: end - start)
+    }
+
+    func text(in range: UITextRange) -> String? {
+        guard let range = nsRange(range) else { return nil }
+        return (document as NSString).substring(with: range)
+    }
+
+    /// The caret always stays at the end: the Mac's cursor can't be moved from here.
+    var selectedTextRange: UITextRange? {
+        get { Range(documentLength, documentLength) }
+        set {}
+    }
+
+    var markedTextRange: UITextRange? {
+        markedRange.map { Range($0.location, NSMaxRange($0)) }
+    }
+
+    var beginningOfDocument: UITextPosition { Position(0) }
+    var endOfDocument: UITextPosition { Position(documentLength) }
+
+    func textRange(from fromPosition: UITextPosition, to toPosition: UITextPosition) -> UITextRange? {
+        guard let from = offset(fromPosition), let to = offset(toPosition) else { return nil }
+        return Range(from, to)
+    }
+
+    func position(from position: UITextPosition, offset: Int) -> UITextPosition? {
+        guard let start = self.offset(position) else { return nil }
+        let target = start + offset
+        return (0...documentLength).contains(target) ? Position(target) : nil
+    }
+
+    func position(from position: UITextPosition, in direction: UITextLayoutDirection, offset: Int) -> UITextPosition? {
+        switch direction {
+        case .left, .up: return self.position(from: position, offset: -offset)
+        default: return self.position(from: position, offset: offset)
+        }
+    }
+
+    func compare(_ position: UITextPosition, to other: UITextPosition) -> ComparisonResult {
+        let a = offset(position) ?? 0, b = offset(other) ?? 0
+        return a < b ? .orderedAscending : a > b ? .orderedDescending : .orderedSame
+    }
+
+    func offset(from: UITextPosition, to toPosition: UITextPosition) -> Int {
+        (offset(toPosition) ?? 0) - (offset(from) ?? 0)
+    }
+
+    func position(within range: UITextRange, farthestIn direction: UITextLayoutDirection) -> UITextPosition? {
+        switch direction {
+        case .left, .up: return range.start
+        default: return range.end
+        }
+    }
+
+    func characterRange(byExtending position: UITextPosition, in direction: UITextLayoutDirection) -> UITextRange? {
+        guard let start = offset(position) else { return nil }
+        switch direction {
+        case .left, .up: return Range(0, start)
+        default: return Range(start, documentLength)
+        }
+    }
+
+    func baseWritingDirection(for position: UITextPosition, in direction: UITextStorageDirection) -> NSWritingDirection {
+        .natural
+    }
+
+    func setBaseWritingDirection(_ writingDirection: NSWritingDirection, for range: UITextRange) {}
+
+    // MARK: Geometry
+    //
+    // There's no visible text here. Reporting the caret near the bottom of the picture keeps
+    // anything the system shows beside it (such as the dictation indicator) out of the way.
+
+    private var caretFrame: CGRect {
+        CGRect(x: videoView.frame.midX, y: max(videoView.frame.maxY - 40, 0), width: 2, height: 24)
+    }
+
+    func firstRect(for range: UITextRange) -> CGRect { caretFrame }
+    func caretRect(for position: UITextPosition) -> CGRect { caretFrame }
+    func selectionRects(for range: UITextRange) -> [UITextSelectionRect] { [] }
+    func closestPosition(to point: CGPoint) -> UITextPosition? { endOfDocument }
+    func closestPosition(to point: CGPoint, within range: UITextRange) -> UITextPosition? { range.end }
+    func characterRange(at point: CGPoint) -> UITextRange? { nil }
 }

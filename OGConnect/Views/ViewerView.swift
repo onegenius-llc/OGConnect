@@ -6,6 +6,8 @@ final class ViewerState: ObservableObject {
     @Published var stickyModifiers: Modifiers = []
     @Published var hasVideo = false
     @Published var menuVisible = false
+    /// Called when a key bar key is sent, which moves the Mac's text cursor or changes focus.
+    var keyBarKeySent: (() -> Void)?
 }
 
 /// Shows one remote window and forwards input to it.
@@ -113,6 +115,7 @@ private struct RemoteVideo: UIViewRepresentable {
         view.remotePointWidth = remotePointWidth
         view.sendInput = { [weak session] event in session?.send(event) }
         view.stickyModifiers = { [weak state] in state?.stickyModifiers ?? [] }
+        state.keyBarKeySent = { [weak view] in view?.resetTypingContext() }
         view.consumeStickyModifiers = { [weak state] in
             if let state, !state.stickyModifiers.isEmpty { state.stickyModifiers = [] }
         }
@@ -186,6 +189,7 @@ private struct KeyBar: View {
     }
 
     private func tap(_ keyCode: UInt16) {
+        state.keyBarKeySent?()
         session.send(.key(keyCode, down: true, mods: state.stickyModifiers))
         session.send(.key(keyCode, down: false, mods: state.stickyModifiers))
         state.stickyModifiers = []

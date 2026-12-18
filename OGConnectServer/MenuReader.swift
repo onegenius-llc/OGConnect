@@ -39,7 +39,7 @@ enum MenuReader {
         return level
     }
 
-    private static func info(for element: AXUIElement, index: Int, inMenuBar: Bool) -> MenuItemInfo {
+    static func info(for element: AXUIElement, index: Int, inMenuBar: Bool) -> MenuItemInfo {
         let attributes = [kAXTitleAttribute, kAXEnabledAttribute, kAXMenuItemMarkCharAttribute,
                           kAXMenuItemCmdCharAttribute, kAXMenuItemCmdModifiersAttribute, kAXChildrenAttribute]
         var result: CFArray?

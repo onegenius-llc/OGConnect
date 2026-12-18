@@ -31,9 +31,11 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, InputTar
     private enum Kind {
         case window(CGWindowID, SCRunningApplication)
         /// A fixed patch of the screen with everything in it, since whatever opens there may
-        /// belong to another app: below a menu bar item, clicked to open it, or along the Dock.
-        /// Without an owner, menus are the front app's.
-        case region(CGRect, click: CGPoint?, owner: pid_t?)
+        /// belong to another app: along the Dock. Its menus are the front app's.
+        case region(CGRect)
+        /// Whatever a menu bar item opened, with everything on screen in that area, following it as
+        /// it moves and grows. `owner` put the item in the menu bar.
+        case popover(StatusPopover, owner: pid_t)
         case display(CGDirectDisplayID)
     }
 
@@ -59,7 +61,8 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, InputTar
 
     var captureRect: CGRect { lock.withLock { _captureRect } }
 
-    init(entry: CatalogEntry, content: SCShareableContent) throws {
+    /// A menu bar item needs `popover`: what it opened, which is closed again when the stream stops.
+    init(entry: CatalogEntry, content: SCShareableContent, popover: StatusPopover? = nil) throws {
         let kind: Kind
         switch entry.target {
         case let .window(window):
@@ -67,13 +70,13 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, InputTar
                 throw StreamError("That window can't be shared.")
             }
             kind = .window(window.windowID, app)
-        case let .menuBarItem(frame, owner):
-            guard let region = MenuBarRegion.rect(around: frame) else {
-                throw StreamError("That menu bar item isn't visible on any display.")
+        case let .menuBarItem(_, owner, _):
+            guard let popover else {
+                throw StreamError("That menu bar item didn't open anything to show.")
             }
-            kind = .region(region, click: CGPoint(x: frame.midX, y: frame.midY), owner: owner)
+            kind = .popover(popover, owner: owner)
         case let .dock(region):
-            kind = .region(region, click: nil, owner: nil)
+            kind = .region(region)
         case let .display(display):
             kind = .display(display.displayID)
         }
@@ -81,6 +84,7 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, InputTar
         self.info = entry.info
         self.displays = content.displays
         guard let bounds = Self.captureBounds(kind), let geometry = Self.geometry(for: bounds) else {
+            // The caller lets go of a popover when this throws.
             throw StreamError("That window isn't visible on any display.")
         }
         self.applied = geometry
@@ -93,7 +97,7 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, InputTar
     var pid: pid_t {
         switch kind {
         case let .window(_, app): app.processID
-        case let .region(_, _, owner?): owner
+        case let .popover(_, owner): owner
         case .region, .display: NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0
         }
     }
@@ -102,7 +106,8 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, InputTar
     private static func captureBounds(_ kind: Kind) -> CGRect? {
         switch kind {
         case let .window(windowID, _): windowBounds(windowID)
-        case let .region(region, _, _): region
+        case let .region(region): region
+        case let .popover(popover, _): popover.bounds
         case let .display(displayID): CGDisplayIsActive(displayID) != 0 ? CGDisplayBounds(displayID) : nil
         }
     }
@@ -126,21 +131,17 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, InputTar
             throw error
         }
         queue.async { self.startTimer() }
-
-        if case let .region(_, center?, _) = kind {
-            // Open the item the way a click on it would, once the stream is up to show the result.
-            try? await Task.sleep(for: .milliseconds(300))
-            Self.click(at: center)
-        }
     }
 
-    private static func click(at point: CGPoint) {
-        let source = CGEventSource(stateID: .hidSystemState)
-        for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
-            CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?
-                .post(tap: .cghidEventTap)
-            usleep(30_000)
+    /// The description to send the client, with a popover's actual size.
+    var startedInfo: WindowInfo {
+        var info = self.info
+        if case .popover = kind {
+            let rect = captureRect
+            info.width = Int(rect.width)
+            info.height = Int(rect.height)
         }
+        return info
     }
 
     func stop() {
@@ -201,6 +202,8 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, InputTar
         guard let bounds = Self.captureBounds(kind) else {
             if case .display = kind {
                 finish("The display was disconnected.")
+            } else if case .popover = kind {
+                finish("The menu closed.")
             } else {
                 finish("The window was closed.")
             }
@@ -246,6 +249,8 @@ final class WindowStreamer: NSObject, SCStreamOutput, SCStreamDelegate, InputTar
     private func tearDown() {
         guard running else { return }
         running = false
+        // Leave nothing open on the Mac that the iPad is no longer showing.
+        if case let .popover(popover, _) = kind { StatusItemMenu.queue.sync { popover.close() } }
         timer?.cancel()
         timer = nil
         lastBuffer = nil

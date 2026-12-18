@@ -36,6 +36,7 @@
 		D814153479DC95068F88CCA8 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 836654E482BA235EDF8923D5 /* Assets.xcassets */; };
 		D8BF528B8A1BDB07B5D80859 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 59F381374F19C9B2621DBA87 /* Assets.xcassets */; };
 		E3FD8EA88AF89120D65E311B /* AppModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 59C96B1B12CADE6B30D3C01E /* AppModel.swift */; };
+		E988DF527D902AE2B96B9D13 /* StatusItems.swift in Sources */ = {isa = PBXBuildFile; fileRef = 760D73DB48BB9FB5B8DFF66F /* StatusItems.swift */; };
 		EB329732297BD6F7F4BE30D9 /* ViewerView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 79DB9B3D373ABB060A9760C8 /* ViewerView.swift */; };
 		F131543045072535B573EA3E /* OGConnectApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1594EA99774233706342AB31 /* OGConnectApp.swift */; };
 		FBF74D18737C4439E6B303DD /* H264Encoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = 201E5506BF970CE0F90F1467 /* H264Encoder.swift */; };
@@ -62,6 +63,7 @@
 		6FF4D00F293B98D0984D8BA6 /* Permissions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Permissions.swift; sourceTree = "<group>"; };
 		7276EF79C834BC0609446735 /* WindowCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowCatalog.swift; sourceTree = "<group>"; };
 		7473E1BBAF4FCC17AD83569F /* WindowStreamer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowStreamer.swift; sourceTree = "<group>"; };
+		760D73DB48BB9FB5B8DFF66F /* StatusItems.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatusItems.swift; sourceTree = "<group>"; };
 		7768873D75C88CCCB9B153D6 /* PowerManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PowerManager.swift; sourceTree = "<group>"; };
 		79DB9B3D373ABB060A9760C8 /* ViewerView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewerView.swift; sourceTree = "<group>"; };
 		81F4CA3039734B6C7E23DDD0 /* OGConnectServerApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OGConnectServerApp.swift; sourceTree = "<group>"; };
@@ -105,6 +107,7 @@
 				7768873D75C88CCCB9B153D6 /* PowerManager.swift */,
 				D1D8C2D43D820732AC49F582 /* ScreenUnlocker.swift */,
 				543453770C2B92B42A28A88A /* ServerController.swift */,
+				760D73DB48BB9FB5B8DFF66F /* StatusItems.swift */,
 				11F9B004E251C8610896BD0E /* StatusView.swift */,
 				7276EF79C834BC0609446735 /* WindowCatalog.swift */,
 				7473E1BBAF4FCC17AD83569F /* WindowStreamer.swift */,
@@ -313,6 +316,7 @@
 				540A90AE101759443E762AC3 /* PowerManager.swift in Sources */,
 				8DD30F9A164AAC973CA19B1A /* ScreenUnlocker.swift in Sources */,
 				78882D3D65E284E6C8C6E4A2 /* ServerController.swift in Sources */,
+				E988DF527D902AE2B96B9D13 /* StatusItems.swift in Sources */,
 				8813ACACBEBAB9A327814260 /* StatusView.swift in Sources */,
 				20DC71A4C34846D4F722A8BC /* WindowCatalog.swift in Sources */,
 				20F82758716CF29FE586DC7F /* WindowStreamer.swift in Sources */,

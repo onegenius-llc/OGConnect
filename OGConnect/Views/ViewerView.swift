@@ -18,8 +18,14 @@ struct ViewerView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var isPausedInBackground = false
 
+    /// The server reports a menu bar item's popover at its real size once it's open.
+    private var remotePointWidth: CGFloat {
+        if let info = session.streamInfo, info.id == window.id { return CGFloat(info.width) }
+        return CGFloat(window.width)
+    }
+
     var body: some View {
-        RemoteVideo(session: session, state: state, remotePointWidth: CGFloat(window.width))
+        RemoteVideo(session: session, state: state, remotePointWidth: remotePointWidth)
             .overlay {
                 if !state.hasVideo {
                     ProgressView("Starting…")
@@ -128,6 +134,7 @@ private struct RemoteVideo: UIViewRepresentable {
     }
 
     func updateUIView(_ view: RemoteVideoView, context: Context) {
+        view.remotePointWidth = remotePointWidth
         view.softKeyboardEnabled = state.keyboardVisible
         // The menu popover takes keyboard focus; take it back so keys reach the Mac again.
         if !state.menuVisible {

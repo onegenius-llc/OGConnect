@@ -107,19 +107,27 @@ struct MenuItemInfo: Codable, Identifiable, Hashable {
 }
 
 /// Asks for the items under `path`; an empty path is the menu bar itself.
+/// With `itemID`, the menu is a menu bar item's (one the window list offered), and an empty
+/// path is the menu itself.
 struct MenuRequest: Codable {
     var path: [Int]
+    var itemID: UInt32?
 }
 
 struct MenuListing: Codable {
     var path: [Int]
     var items: [MenuItemInfo]
     var error: String?
+    var itemID: UInt32?
+    /// The menu bar item shows a popover or window rather than a menu, and the server has opened
+    /// it: stream the item to show it.
+    var opensWindow: Bool?
 }
 
 struct MenuAction: Codable {
     var path: [Int]
     var title: String
+    var itemID: UInt32?
 }
 
 struct Modifiers: OptionSet, Codable, Hashable {

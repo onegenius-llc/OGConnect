@@ -39,6 +39,10 @@ final class ClientSession {
     private var closed = false
     private var isUnlocking = false
     private var apps: [AppCatalog.Entry] = []
+    /// Menu bar items' menus as last read, by item ID, for answering requests for their submenus.
+    private var statusMenus: [UInt32: MenuTree] = [:]
+    /// A popover a menu bar item opened when its menu was asked for, waiting for the stream that shows it.
+    private var heldPopover: (itemID: UInt32, popover: StatusPopover)?
 
     init(connection: NWConnection) {
         if case let .hostPort(host, _) = connection.endpoint {
@@ -70,6 +74,8 @@ final class ClientSession {
         guard !closed else { return }
         closed = true
         stopStream()
+        heldPopover?.popover.closeInBackground()
+        heldPopover = nil
         conn.cancel()
         onClosed?()
     }
@@ -182,6 +188,10 @@ final class ClientSession {
     }
 
     private func sendMenu(_ request: MenuRequest) {
+        if let itemID = request.itemID {
+            sendStatusMenu(request, itemID: itemID)
+            return
+        }
         let conn = self.conn
         guard let pid = streamer?.pid else {
             conn.send(.menu, json: MenuListing(path: request.path, items: [], error: "No window is being shared."))
@@ -202,11 +212,90 @@ final class ClientSession {
     }
 
     private func performMenu(_ action: MenuAction) {
+        if let itemID = action.itemID {
+            guard case let .menuBarItem(_, owner, key?)? = entries[itemID]?.target else { return }
+            StatusItemMenu.queue.async {
+                _ = StatusItemMenu.press(pid: owner, key: key, path: action.path, title: action.title)
+            }
+            return
+        }
         guard let streamer else { return }
         DispatchQueue.global(qos: .userInitiated).async {
             // Menu commands act on the app's front window, so make sure that's the one being viewed.
             streamer.bringToFrontIfNeeded()
             _ = MenuReader.press(pid: streamer.pid, path: action.path, title: action.title)
+        }
+    }
+
+    /// A menu bar item's menu. The whole menu is read when its top level is asked for, and its
+    /// submenus are answered from that. An item that opens a popover instead is left open and the
+    /// client is told to stream it.
+    private func sendStatusMenu(_ request: MenuRequest, itemID: UInt32) {
+        let conn = self.conn
+        func reply(_ items: [MenuItemInfo], error: String? = nil, opensWindow: Bool? = nil) {
+            conn.send(.menu, json: MenuListing(path: request.path, items: items, error: error,
+                                               itemID: itemID, opensWindow: opensWindow))
+        }
+        guard Permissions.accessibility else {
+            reply([], error: "OGConnect Server needs Accessibility permission on the Mac to open menu bar items.")
+            return
+        }
+        if !request.path.isEmpty, let tree = statusMenus[itemID] {
+            reply(tree[request.path] ?? [])
+            return
+        }
+        guard case let .menuBarItem(_, owner, key)? = entries[itemID]?.target else {
+            reply([], error: "That item is no longer in the menu bar.")
+            return
+        }
+        guard let key else {
+            // Found as a window on older macOS, without Accessibility's view of it: just show what it opens.
+            reply([], opensWindow: true)
+            return
+        }
+        StatusItemMenu.queue.async {
+            let opened = StatusItemMenu.open(pid: owner, key: key)
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    switch opened {
+                    case let .menu(tree):
+                        self.statusMenus[itemID] = tree
+                        reply(tree[request.path] ?? [])
+                    case let .window(popover):
+                        self.hold(popover, for: itemID)
+                        reply([], opensWindow: true)
+                    case let .failed(message):
+                        reply([], error: message)
+                    }
+                }
+            }
+        }
+    }
+
+    private func hold(_ popover: StatusPopover, for itemID: UInt32) {
+        heldPopover?.popover.closeInBackground()
+        heldPopover = (itemID, popover)
+        // Close it again if the client doesn't go on to show it.
+        Task {
+            try? await Task.sleep(for: .seconds(5))
+            if heldPopover?.popover === popover {
+                heldPopover = nil
+                popover.closeInBackground()
+            }
+        }
+    }
+
+    /// What a menu bar item opened: the popover held for it, or the item opened now.
+    private func popover(for itemID: UInt32, target: CaptureTarget) async -> StatusPopover? {
+        if let held = heldPopover, held.itemID == itemID {
+            heldPopover = nil
+            if held.popover.bounds != nil { return held.popover }
+        }
+        guard case let .menuBarItem(frame, owner, key) = target else { return nil }
+        return await withCheckedContinuation { continuation in
+            StatusItemMenu.queue.async {
+                continuation.resume(returning: StatusPopover.open(owner: owner, key: key, frame: frame))
+            }
         }
     }
 
@@ -254,9 +343,26 @@ final class ClientSession {
                 guard let entry = await WindowCatalog.entries(in: content).first(where: { $0.info.id == request.windowID }) else {
                     throw StreamError("That window is no longer available.")
                 }
-                let info = entry.info
+                var popover: StatusPopover?
+                if case .menuBarItem = entry.target {
+                    popover = await self.popover(for: request.windowID, target: entry.target)
+                    guard let popover else {
+                        throw StreamError("That menu bar item didn't open anything to show.")
+                    }
+                    // The client moved on while it was opening.
+                    guard generation == streamGeneration, !closed else {
+                        popover.closeInBackground()
+                        return
+                    }
+                }
 
-                let streamer = try WindowStreamer(entry: entry, content: content)
+                let streamer: WindowStreamer
+                do {
+                    streamer = try WindowStreamer(entry: entry, content: content, popover: popover)
+                } catch {
+                    popover?.closeInBackground()
+                    throw error
+                }
                 let conn = self.conn
                 streamer.onPacket = { conn.send(.videoFrame, $0) }
                 streamer.isCongested = { conn.pendingSends > 4 }
@@ -265,7 +371,13 @@ final class ClientSession {
                         MainActor.assumeIsolated { self?.streamEnded(streamer, reason: reason) }
                     }
                 }
-                try await streamer.start()
+                do {
+                    try await streamer.start()
+                } catch {
+                    popover?.closeInBackground()
+                    throw error
+                }
+                let info = streamer.startedInfo
 
                 // A newer start/stop arrived while this one was starting up.
                 guard generation == streamGeneration, !closed else {

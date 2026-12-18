@@ -5,6 +5,10 @@ import ApplicationServices
 ///
 /// Since macOS 27 the whole menu bar is drawn as a single window, so its items no longer show
 /// up as windows of their own. Each app still publishes its items as its "extras menu bar".
+///
+/// Only the active display's menu bar is published, and items that don't fit in it go behind its
+/// overflow button and drop out of Accessibility altogether. So when a narrower display has the
+/// active menu bar, the widest display's is made active first, which shows the most items.
 enum AccessibleMenuBar {
     private struct Item {
         var frame: CGRect
@@ -12,9 +16,12 @@ enum AccessibleMenuBar {
         var pid: pid_t
         /// Names the item across listings, whatever else appears or disappears meanwhile.
         var key: String
+        /// False for an item macOS has hidden because the menu bar is too full to show it.
+        var isShown: Bool
     }
 
-    /// The status items currently in the menu bar, left to right.
+    /// The status items in the menu bar, left to right, then any that macOS has hidden for lack of
+    /// room but still publishes.
     static func items() async -> [CatalogEntry] {
         guard AXIsProcessTrusted() else { return [] }
         // Leave out the server's own item, which only opens its status window.
@@ -24,22 +31,88 @@ enum AccessibleMenuBar {
 
         let found: [Item] = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                // Asking every app in turn would wait out each unresponsive one, so ask them all at once.
-                var results = [[Item]](repeating: [], count: apps.count)
-                let lock = NSLock()
-                DispatchQueue.concurrentPerform(iterations: apps.count) { index in
-                    let app = apps[index]
-                    let items = Self.items(pid: app.pid, bundleID: app.bundleID, appName: app.name)
-                    lock.withLock { results[index] = items }
+                var found = scan(apps)
+                let shown = found.filter(\.isShown).map(\.frame)
+                if !shown.isEmpty, makeWidestMenuBarActive(showing: shown) {
+                    found = scan(apps)
                 }
-                continuation.resume(returning: results.flatMap { $0 })
+                continuation.resume(returning: found)
             }
         }
 
-        return found.sorted { $0.frame.minX < $1.frame.minX }.map { item in
+        let shown = found.filter(\.isShown).sorted { $0.frame.minX < $1.frame.minX }
+        let hidden = found.filter { !$0.isShown }
+        return (shown + hidden).map { item in
             CatalogEntry(info: .menuBarItem(id: id(for: "\(item.pid)|\(item.key)"), title: item.title),
-                         target: .menuBarItem(frame: item.frame, owner: item.pid))
+                         target: .menuBarItem(frame: item.isShown ? item.frame : nil, owner: item.pid, key: item.key))
         }
+    }
+
+    private static func scan(_ apps: [(pid: pid_t, bundleID: String, name: String)]) -> [Item] {
+        // Asking every app in turn would wait out each unresponsive one, so ask them all at once.
+        var results = [[Item]](repeating: [], count: apps.count)
+        let lock = NSLock()
+        DispatchQueue.concurrentPerform(iterations: apps.count) { index in
+            let app = apps[index]
+            let items = Self.items(pid: app.pid, bundleID: app.bundleID, appName: app.name)
+            lock.withLock { results[index] = items }
+        }
+        return results.flatMap { $0 }
+    }
+
+    // MARK: - The active menu bar
+
+    /// Makes the widest display's menu bar the active one, if the items are showing in a narrower
+    /// one. A click on an empty part of a menu bar does that and nothing else; the pointer is put
+    /// back afterwards. Returns whether it clicked. Blocks briefly; use off the main thread.
+    @discardableResult
+    static func makeWidestMenuBarActive(showing frames: [CGRect]) -> Bool {
+        let displays = activeDisplays()
+        guard displays.count > 1,
+              let widest = displays.max(by: { CGDisplayBounds($0).width < CGDisplayBounds($1).width }) else { return false }
+        let wide = CGDisplayBounds(widest)
+        // Where the items are showing now; with none showing, there's nothing to go by, so make sure.
+        if let frame = frames.first {
+            let center = CGPoint(x: frame.midX, y: frame.midY)
+            guard let current = displays.first(where: { CGDisplayBounds($0).contains(center) }),
+                  current != widest, CGDisplayBounds(current).width < wide.width else { return false }
+        }
+        guard let point = emptyMenuBarPoint(on: wide) else { return false }
+
+        let saved = CGEvent(source: nil)?.location
+        let source = CGEventSource(stateID: .hidSystemState)
+        for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+            CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)?
+                .post(tap: .cghidEventTap)
+            usleep(30_000)
+        }
+        if let saved { CGWarpMouseCursorPosition(saved) }
+        // Give apps a moment to publish their items for the newly active menu bar.
+        usleep(400_000)
+        return true
+    }
+
+    /// A spot in the display's menu bar between the app's menus and the status items, checked
+    /// through Accessibility to be the bare menu bar rather than a menu or an item.
+    private static func emptyMenuBarPoint(on display: CGRect) -> CGPoint? {
+        let systemWide = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(systemWide, 0.5)
+        for fraction in [0.5, 0.56, 0.44, 0.62, 0.38, 0.68] {
+            let point = CGPoint(x: display.minX + display.width * fraction, y: display.minY + 12)
+            var element: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(systemWide, Float(point.x), Float(point.y), &element) == .success,
+                  let element, string(element, kAXRoleAttribute) == kAXMenuBarRole else { continue }
+            return point
+        }
+        return nil
+    }
+
+    private static func activeDisplays() -> [CGDirectDisplayID] {
+        var count: UInt32 = 0
+        CGGetActiveDisplayList(0, nil, &count)
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        CGGetActiveDisplayList(count, &ids, &count)
+        return Array(ids.prefix(Int(count)))
     }
 
     /// An ID derived from the item's identity, in a range window IDs and display IDs never use.
@@ -52,21 +125,40 @@ enum AccessibleMenuBar {
     }
 
     private static func items(pid: pid_t, bundleID: String, appName: String) -> [Item] {
-        let app = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(app, 0.25)
-        guard let bar = element(app, kAXExtrasMenuBarAttribute) else { return [] }
-
-        let all = menuBarItems(under: bar, depth: 0)
-        // Items that come and go, like Now Playing, would shift positions, so position only names
-        // an item that has no identifier of its own, counted among all the app's items, shown or not.
-        return all.enumerated().compactMap { index, element in
-            let identifier = string(element, "AXIdentifier")
+        keyedElements(pid: pid, timeout: 0.25).compactMap { key, element in
             // The clock opens Notification Center, which is no use on the iPad, which shows the time anyway.
-            guard identifier != "com.apple.menuextra.clock",
-                  let frame = frame(of: element), frame.width >= 8, frame.height >= 8, frame.height <= 44,
-                  isOnDisplay(frame) else { return nil }
+            guard key != "id:com.apple.menuextra.clock",
+                  let frame = frame(of: element), frame.width >= 8, frame.height >= 8, frame.height <= 44 else { return nil }
             return Item(frame: frame, title: name(of: element, bundleID: bundleID, appName: appName), pid: pid,
-                        key: identifier.map { "id:\($0)" } ?? "index:\(index)")
+                        key: key, isShown: isOnDisplay(frame))
+        }
+    }
+
+    /// The item `key` names among `pid`'s items, for reading its menu or pressing it. If it has gone
+    /// behind a narrower menu bar's overflow since it was listed, the widest menu bar is made active again.
+    static func element(pid: pid_t, key: String) -> AXUIElement? {
+        if let element = keyedElements(pid: pid, timeout: 1).first(where: { $0.key == key })?.element {
+            return element
+        }
+        guard makeWidestMenuBarActive(showing: []) else { return nil }
+        return keyedElements(pid: pid, timeout: 1).first { $0.key == key }?.element
+    }
+
+    /// Where the item is on screen, or nil if it's hidden.
+    static func shownFrame(of element: AXUIElement) -> CGRect? {
+        guard let frame = frame(of: element), isOnDisplay(frame) else { return nil }
+        return frame
+    }
+
+    /// The app's menu bar items, each with a key that names it across listings. Items that come and
+    /// go, like Now Playing, would shift positions, so position only names an item that has no
+    /// identifier of its own, counted among all the app's items, shown or not.
+    private static func keyedElements(pid: pid_t, timeout: Float) -> [(key: String, element: AXUIElement)] {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, timeout)
+        guard let bar = element(app, kAXExtrasMenuBarAttribute) else { return [] }
+        return menuBarItems(under: bar, depth: 0).enumerated().map { index, element in
+            (string(element, "AXIdentifier").map { "id:\($0)" } ?? "index:\(index)", element)
         }
     }
 

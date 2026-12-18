@@ -7,16 +7,22 @@ private struct MenuDestination: Hashable {
 
 /// The Mac app's menu bar as a drop-down: pick a menu, then an item, and it's triggered on the Mac.
 /// Each level is fetched when it's opened, so enabled states and checkmarks are current.
+///
+/// With `itemID` it's a menu bar item's menu instead. If the item shows a popover rather than a
+/// menu, `opensWindow` is called so it can be shown as a stream.
 struct MenuBrowser: View {
     @ObservedObject var session: RemoteSession
     let appName: String
+    var itemID: UInt32?
     let dismiss: () -> Void
+    var opensWindow: (() -> Void)?
 
     var body: some View {
         NavigationStack {
-            MenuLevel(session: session, path: [], title: appName, dismiss: dismiss)
+            MenuLevel(session: session, itemID: itemID, path: [], title: appName, dismiss: dismiss, opensWindow: opensWindow)
                 .navigationDestination(for: MenuDestination.self) { destination in
-                    MenuLevel(session: session, path: destination.path, title: destination.title, dismiss: dismiss)
+                    MenuLevel(session: session, itemID: itemID, path: destination.path, title: destination.title,
+                              dismiss: dismiss, opensWindow: nil)
                 }
         }
         .frame(minWidth: 360, idealWidth: 380, minHeight: 520, idealHeight: 620)
@@ -25,13 +31,17 @@ struct MenuBrowser: View {
 
 private struct MenuLevel: View {
     @ObservedObject var session: RemoteSession
+    let itemID: UInt32?
     let path: [Int]
     let title: String
     let dismiss: () -> Void
+    let opensWindow: (() -> Void)?
+
+    private var key: MenuKey { MenuKey(itemID: itemID, path: path) }
 
     /// Items split into groups wherever the Mac menu has a separator line.
     private var groups: [[MenuItemInfo]] {
-        guard let items = session.menus[path]?.items else { return [] }
+        guard let items = session.menus[key]?.items else { return [] }
         return items.split(whereSeparator: \.isSeparator).map(Array.init)
     }
 
@@ -46,8 +56,10 @@ private struct MenuLevel: View {
             }
         }
         .overlay {
-            if let listing = session.menus[path] {
-                if let error = listing.error {
+            if let listing = session.menus[key] {
+                if listing.opensWindow == true {
+                    ProgressView()
+                } else if let error = listing.error {
                     ContentUnavailableView("Menus Unavailable", systemImage: "menubar.rectangle", description: Text(error))
                 } else if listing.items.isEmpty {
                     ContentUnavailableView("Empty Menu", systemImage: "menubar.rectangle")
@@ -58,7 +70,16 @@ private struct MenuLevel: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { session.requestMenu(path: path) }
+        .onAppear {
+            // A menu bar item's menu may have to be opened on the Mac to be read, so it's read
+            // once; the shared app's menus are read again each time, to stay current.
+            if itemID == nil || session.menus[key] == nil {
+                session.requestMenu(path: path, itemID: itemID)
+            }
+        }
+        .onChange(of: session.menus[key]?.opensWindow) { _, opens in
+            if opens == true { opensWindow?() }
+        }
     }
 
     @ViewBuilder
@@ -70,7 +91,7 @@ private struct MenuLevel: View {
             .disabled(!item.enabled)
         } else {
             Button {
-                session.performMenu(path: path + [item.index], title: item.title)
+                session.performMenu(path: path + [item.index], title: item.title, itemID: itemID)
                 dismiss()
             } label: {
                 HStack {

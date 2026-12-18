@@ -4,7 +4,10 @@ struct WindowListView: View {
     @ObservedObject var session: RemoteSession
     let title: String
 
+    @EnvironmentObject private var model: AppModel
     @State private var showsAppPicker = false
+    /// The menu bar item whose menu is showing.
+    @State private var openMenuItem: WindowInfo?
 
     private let columns = [GridItem(.adaptive(minimum: 260), spacing: 20)]
 
@@ -96,7 +99,8 @@ struct WindowListView: View {
         }
     }
 
-    /// The Mac's menu bar items. Opening one clicks it on the Mac and shows what drops down.
+    /// The Mac's menu bar items. Opening one shows its menu as a list here, or if it shows a popover
+    /// instead, streams just the popover.
     private var menuBar: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Menu Bar")
@@ -105,16 +109,32 @@ struct WindowListView: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(alignment: .top, spacing: 10) {
                     ForEach(menuBarItems) { item in
-                        NavigationLink(value: Route.viewer(item)) {
+                        Button {
+                            session.resetMenus()
+                            openMenuItem = item
+                        } label: {
                             MenuBarChip(item: item, image: session.thumbnails[item.id])
                         }
                         .buttonStyle(.plain)
+                        .popover(isPresented: menuBinding(for: item)) {
+                            MenuBrowser(session: session, appName: item.title, itemID: item.id) {
+                                openMenuItem = nil
+                            } opensWindow: {
+                                openMenuItem = nil
+                                model.path.append(.viewer(item))
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 20)
             }
         }
         .padding(.top, 16)
+    }
+
+    private func menuBinding(for item: WindowInfo) -> Binding<Bool> {
+        Binding(get: { openMenuItem?.id == item.id },
+                set: { if !$0, openMenuItem?.id == item.id { openMenuItem = nil } })
     }
 
     private func permissionNotice(_ hello: ServerHello) -> some View {
@@ -217,6 +237,10 @@ private struct MenuBarChip: View {
                         .scaledToFit()
                         .clipShape(RoundedRectangle(cornerRadius: 6))
                         .padding(5)
+                } else {
+                    // Items macOS has hidden for lack of room have no picture.
+                    Image(systemName: "menubar.rectangle")
+                        .foregroundStyle(.secondary)
                 }
             }
             .frame(width: 72, height: 44)

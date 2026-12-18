@@ -4,8 +4,10 @@ import ScreenCaptureKit
 /// What a catalog entry streams.
 enum CaptureTarget {
     case window(SCWindow)
-    /// An item in a menu bar, at `frame` in global screen coordinates, put there by `owner`.
-    case menuBarItem(frame: CGRect, owner: pid_t)
+    /// An item in a menu bar, put there by `owner`. `frame` is where it shows, in global screen
+    /// coordinates, or nil when macOS has hidden it for lack of room. `key` finds it again through
+    /// Accessibility; it's nil on older macOS, where items are found as windows instead.
+    case menuBarItem(frame: CGRect?, owner: pid_t, key: String?)
     case display(SCDisplay)
     /// The band of screen along the Dock's edge, in global coordinates.
     case dock(region: CGRect)
@@ -26,9 +28,11 @@ enum WindowCatalog {
     /// Everything a client can open: whole displays and the Dock, app windows, then the menu bar's items.
     @MainActor
     static func entries(in content: SCShareableContent) async -> [CatalogEntry] {
-        var menuBar = menuBarItems(in: content)
+        // Accessibility finds every item, hidden ones too, and can open them without the mouse.
+        // Before macOS 27 each item is also a window of its own, which serves if it finds none.
+        var menuBar = await AccessibleMenuBar.items()
         if menuBar.isEmpty {
-            menuBar = await AccessibleMenuBar.items()
+            menuBar = menuBarItems(in: content)
         }
         return displays(in: content) + [dock()].compactMap { $0 } + appWindows(in: content) + menuBar
     }
@@ -169,7 +173,7 @@ enum WindowCatalog {
             guard let name = menuBarItemName(window, titles: titles), name != "Clock",
                   let owner = window.owningApplication?.processID else { return nil }
             return CatalogEntry(info: .menuBarItem(id: window.windowID, title: name),
-                                target: .menuBarItem(frame: window.frame, owner: owner))
+                                target: .menuBarItem(frame: window.frame, owner: owner, key: nil))
         }
     }
 
@@ -243,9 +247,11 @@ enum WindowCatalog {
 
     static func thumbnail(of entry: CatalogEntry, in content: SCShareableContent, maxDimension: Int) async -> Data? {
         switch entry.target {
-        case let .menuBarItem(frame, _):
+        case let .menuBarItem(frame, _, _):
             // A menu bar item's window is an empty placeholder for content drawn elsewhere, if it has
             // a window at all, so its picture is taken from the screen: whatever the menu bar shows there.
+            // A hidden item has nothing on screen to show.
+            guard let frame else { return nil }
             let center = CGPoint(x: frame.midX, y: frame.midY)
             guard let display = content.displays.first(where: { CGDisplayBounds($0.displayID).contains(center) }),
                   let image = await image(of: frame, on: display, scale: 2) else { return nil }
@@ -284,9 +290,8 @@ enum WindowCatalog {
 
 extension WindowInfo {
     static func menuBarItem(id: UInt32, title: String) -> WindowInfo {
-        WindowInfo(id: id, title: title, appName: "Menu Bar",
-                   width: Int(MenuBarRegion.size.width), height: Int(MenuBarRegion.size.height),
-                   isMenuBarItem: true)
+        // The size is the popover's, which isn't known until it opens; the stream's start reports it.
+        WindowInfo(id: id, title: title, appName: "Menu Bar", width: 400, height: 300, isMenuBarItem: true)
     }
 }
 
@@ -316,22 +321,3 @@ private func CGSMainConnectionID() -> Int32
 private func CGSCopyManagedDisplaySpaces(_ connection: Int32) -> CFArray?
 @_silgen_name("CGSCopySpacesForWindows")
 private func CGSCopySpacesForWindows(_ connection: Int32, _ mask: Int32, _ windowIDs: CFArray) -> CFArray?
-
-/// The patch of screen streamed for a menu bar item: wide and tall enough for the menu or
-/// popover that drops down from it.
-enum MenuBarRegion {
-    static let size = CGSize(width: 880, height: 660)
-
-    static func rect(around item: CGRect) -> CGRect? {
-        var count: UInt32 = 0
-        var display: CGDirectDisplayID = 0
-        guard CGGetDisplaysWithPoint(CGPoint(x: item.midX, y: item.midY), 1, &display, &count) == .success, count > 0 else {
-            return nil
-        }
-        let screen = CGDisplayBounds(display)
-        let width = min(size.width, screen.width)
-        let height = min(size.height, screen.height)
-        let x = min(max(item.midX - width / 2, screen.minX), screen.maxX - width)
-        return CGRect(x: x, y: screen.minY, width: width, height: height)
-    }
-}

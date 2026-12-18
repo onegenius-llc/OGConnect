@@ -2,6 +2,12 @@ import Foundation
 import Network
 import UIKit
 
+/// Names a menu listing: a level of the shared app's menu bar, or of a menu bar item's menu.
+struct MenuKey: Hashable {
+    var itemID: UInt32?
+    var path: [Int]
+}
+
 struct ConnectFailure: Error {
     var message: String
     var isAuthentication: Bool
@@ -20,8 +26,10 @@ final class RemoteSession: ObservableObject {
     @Published private(set) var apps: [AppInfo] = []
     @Published private(set) var appIcons: [UInt32: UIImage] = [:]
     private var requestedAppIcons = Set<UInt32>()
-    /// Menu listings received so far, keyed by their path in the Mac app's menu bar.
-    @Published private(set) var menus: [[Int]: MenuListing] = [:]
+    /// Menu listings received so far: levels of the Mac app's menu bar, and of menu bar items' menus.
+    @Published private(set) var menus: [MenuKey: MenuListing] = [:]
+    /// What the server said it's streaming, with a menu bar item's popover at its real size.
+    @Published private(set) var streamInfo: WindowInfo?
 
     let renderer = VideoRenderer()
     /// The connection dropped after it was established.
@@ -108,12 +116,12 @@ final class RemoteSession: ObservableObject {
         menus = [:]
     }
 
-    func requestMenu(path: [Int]) {
-        conn?.send(.menuRequest, json: MenuRequest(path: path))
+    func requestMenu(path: [Int], itemID: UInt32? = nil) {
+        conn?.send(.menuRequest, json: MenuRequest(path: path, itemID: itemID))
     }
 
-    func performMenu(path: [Int], title: String) {
-        conn?.send(.menuAction, json: MenuAction(path: path, title: title))
+    func performMenu(path: [Int], title: String, itemID: UInt32? = nil) {
+        conn?.send(.menuAction, json: MenuAction(path: path, title: title, itemID: itemID))
     }
 
     /// Asks the server to type the Mac account password into its lock screen.
@@ -135,6 +143,7 @@ final class RemoteSession: ObservableObject {
 
     func startStream(_ window: WindowInfo) {
         renderer.reset()
+        streamInfo = nil
         conn?.send(.startStream, json: StartStream(windowID: window.id))
     }
 
@@ -205,7 +214,9 @@ final class RemoteSession: ObservableObject {
             appIcons[id] = image
         case .menu:
             guard let listing = try? decoder.decode(MenuListing.self, from: payload) else { return }
-            menus[listing.path] = listing
+            menus[MenuKey(itemID: listing.itemID, path: listing.path)] = listing
+        case .streamStarted:
+            streamInfo = try? decoder.decode(WindowInfo.self, from: payload)
         case .lockState:
             guard let state = try? decoder.decode(LockState.self, from: payload) else { return }
             isUnlocking = false
@@ -225,8 +236,10 @@ final class RemoteSession: ObservableObject {
             thumbnails[id] = image
         case .streamEnded, .error:
             guard let text = try? decoder.decode(TextMessage.self, from: payload) else { return }
-            // When the Mac is locked the window list explains it and offers to unlock.
-            onError?(isLocked ? nil : text.message)
+            // When the Mac is locked the window list explains it and offers to unlock. A menu bar
+            // item's popover closing, often because something in it was chosen, needs no explaining.
+            let isMenuClosing = type == .streamEnded && streamInfo?.isMenuBarItem == true
+            onError?(isLocked || isMenuClosing ? nil : text.message)
         default:
             break
         }

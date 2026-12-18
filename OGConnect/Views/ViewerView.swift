@@ -139,8 +139,8 @@ private struct RemoteVideo: UIViewRepresentable {
         // The menu popover takes keyboard focus; take it back so keys reach the Mac again.
         if !state.menuVisible {
             DispatchQueue.main.async { [weak view] in
-                guard let view, view.window != nil, !view.isFirstResponder else { return }
-                view.becomeFirstResponder()
+                guard let view, view.window != nil, !view.hasKeyFocus else { return }
+                view.takeKeyFocus()
             }
         }
     }

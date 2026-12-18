@@ -31,10 +31,46 @@ final class RemoteVideoView: UIView, UITextInput, UIPointerInteractionDelegate {
         didSet {
             if softKeyboardEnabled != oldValue {
                 resetTypingContext()
-                reloadInputViews()
+                if window != nil { takeKeyFocus() }
             }
         }
     }
+
+    /// Has keyboard focus while the on-screen keyboard is hidden, passing hardware key presses on.
+    ///
+    /// This view is a full text input, for dictation. iPadOS gives any text input with focus some
+    /// keyboard furniture, and with no keyboard showing that's an empty shortcuts bar along the
+    /// bottom of the screen. A plain responder gets none.
+    private final class KeyCatcher: UIView {
+        weak var owner: RemoteVideoView?
+
+        override var canBecomeFirstResponder: Bool { true }
+
+        override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            owner?.pressesBegan(presses, with: event)
+        }
+
+        override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            owner?.pressesEnded(presses, with: event)
+        }
+
+        override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+            owner?.pressesCancelled(presses, with: event)
+        }
+    }
+
+    private let keyCatcher = KeyCatcher()
+
+    /// Takes keyboard focus: this view while the on-screen keyboard shows, otherwise the key catcher.
+    func takeKeyFocus() {
+        if softKeyboardEnabled {
+            becomeFirstResponder()
+        } else {
+            keyCatcher.becomeFirstResponder()
+        }
+    }
+
+    var hasKeyFocus: Bool { isFirstResponder || keyCatcher.isFirstResponder }
 
     /// Extra keys shown attached to the top of the keyboard.
     var keyBar: UIView?
@@ -66,6 +102,9 @@ final class RemoteVideoView: UIView, UITextInput, UIPointerInteractionDelegate {
             videoView.trailingAnchor.constraint(equalTo: trailingAnchor),
             videoView.bottomAnchor.constraint(equalTo: keyboardLayoutGuide.topAnchor),
         ])
+        keyCatcher.owner = self
+        keyCatcher.isUserInteractionEnabled = false
+        addSubview(keyCatcher)
         setUpGestures()
         addInteraction(UIPointerInteraction(delegate: self))
     }
@@ -77,7 +116,7 @@ final class RemoteVideoView: UIView, UITextInput, UIPointerInteractionDelegate {
     override func didMoveToWindow() {
         super.didMoveToWindow()
         if window != nil {
-            becomeFirstResponder()
+            takeKeyFocus()
         } else {
             releaseAllKeys()
             resetTypingContext()
@@ -349,8 +388,8 @@ final class RemoteVideoView: UIView, UITextInput, UIPointerInteractionDelegate {
 
     // MARK: - On-screen keyboard
 
-    /// An empty input view keeps the system keyboard away while this view stays first responder
-    /// (which it must, to receive hardware key presses).
+    /// This view only has focus while the keyboard shows; should it get focus otherwise, an empty
+    /// input view keeps the system keyboard away.
     override var inputView: UIView? { softKeyboardEnabled ? nil : emptyInputView }
 
     override var inputAccessoryView: UIView? { softKeyboardEnabled ? keyBar : nil }

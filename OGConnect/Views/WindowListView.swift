@@ -15,30 +15,11 @@ struct WindowListView: View {
     private var menuBarItems: [WindowInfo] { session.windows.filter { $0.isMenuBarItem == true } }
 
     var body: some View {
-        ScrollView {
-            if let hello = session.hello, !hello.canCapture || !hello.canControl {
-                permissionNotice(hello)
-            }
-            if !menuBarItems.isEmpty {
-                menuBar
-            }
-            if !screens.isEmpty {
-                section("Screens", screens)
-            }
-            if !appWindows.isEmpty {
-                section(screens.isEmpty ? nil : "Windows", appWindows)
-            }
-        }
-        .overlay {
+        Group {
             if session.isLocked {
                 LockedView(session: session)
-            } else if appWindows.isEmpty && menuBarItems.isEmpty && screens.isEmpty {
-                if session.isLoadingWindows {
-                    ProgressView("Loading windows…")
-                } else {
-                    ContentUnavailableView("No Windows", systemImage: "macwindow",
-                                           description: Text("There are no open windows on the Mac's current desktop."))
-                }
+            } else {
+                windowGrid
             }
         }
         .navigationTitle(title)
@@ -63,6 +44,35 @@ struct WindowListView: View {
             AppPickerView(session: session)
         }
         .onAppear { session.refreshWindows() }
+    }
+
+    private var windowGrid: some View {
+        ScrollView {
+            if let hello = session.hello, !hello.canCapture || !hello.canControl {
+                permissionNotice(hello)
+            }
+            if !menuBarItems.isEmpty {
+                menuBar
+            }
+            if !screens.isEmpty {
+                section("Screens", screens)
+            }
+            if !appWindows.isEmpty {
+                section(screens.isEmpty ? nil : "Windows", appWindows)
+            }
+        }
+        // An empty scroll view can shrink to nothing, and the overlay would be squeezed with it.
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay {
+            if appWindows.isEmpty && menuBarItems.isEmpty && screens.isEmpty {
+                if session.isLoadingWindows {
+                    ProgressView("Loading windows…")
+                } else {
+                    ContentUnavailableView("No Windows", systemImage: "macwindow",
+                                           description: Text("There are no open windows on the Mac's current desktop."))
+                }
+            }
+        }
     }
 
     private func section(_ title: String?, _ windows: [WindowInfo]) -> some View {
@@ -129,19 +139,38 @@ private struct LockedView: View {
     @State private var password = ""
 
     var body: some View {
-        VStack(spacing: 16) {
+        // Fills the screen and scrolls, so the keyboard can't squeeze it; centered when there's room.
+        GeometryReader { proxy in
+            ScrollView {
+                content
+                    .padding(32)
+                    .frame(maxWidth: 520)
+                    .frame(width: proxy.size.width)
+                    .frame(minHeight: proxy.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
+    private var content: some View {
+        VStack(spacing: 18) {
             Image(systemName: "lock.fill")
-                .font(.system(size: 44))
+                .font(.system(size: 48))
                 .foregroundStyle(.secondary)
             Text("\(session.hello?.name ?? "The Mac") is Locked")
-                .font(.title2.bold())
+                .font(.title.bold())
+                .multilineTextAlignment(.center)
             Text("Enter the password for your Mac user account to unlock it. It's sent only to your Mac and isn't saved.")
-                .font(.callout)
+                .font(.body)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
             SecureField("Mac password", text: $password)
-                .textFieldStyle(.roundedBorder)
-                .frame(maxWidth: 320)
+                .font(.title3)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 10))
+                .frame(maxWidth: 400)
                 .submitLabel(.go)
                 .onSubmit(unlock)
             if let message = session.unlockMessage {
@@ -149,19 +178,21 @@ private struct LockedView: View {
                     .font(.callout)
                     .foregroundStyle(.red)
                     .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Button(action: unlock) {
                 if session.isUnlocking {
                     ProgressView()
+                        .frame(minWidth: 120)
                 } else {
                     Text("Unlock")
+                        .frame(minWidth: 120)
                 }
             }
             .buttonStyle(.borderedProminent)
+            .controlSize(.large)
             .disabled(password.isEmpty || session.isUnlocking)
         }
-        .padding(32)
-        .frame(maxWidth: 460)
     }
 
     private func unlock() {

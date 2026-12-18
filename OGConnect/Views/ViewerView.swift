@@ -14,6 +14,7 @@ struct ViewerView: View {
     let window: WindowInfo
     @StateObject private var state = ViewerState()
     @Environment(\.scenePhase) private var scenePhase
+    @State private var isPausedInBackground = false
 
     var body: some View {
         RemoteVideo(session: session, state: state, remotePointWidth: CGFloat(window.width))
@@ -68,10 +69,20 @@ struct ViewerView: View {
             .onAppear { session.startStream(window) }
             .onDisappear { session.stopStream() }
             .onChange(of: scenePhase) { _, phase in
-                // The decoder is torn down in the background; start again from a clean keyframe.
-                if phase == .active {
+                switch phase {
+                case .background:
+                    // Nothing can be shown in the background, so stop the Mac encoding video for now.
+                    isPausedInBackground = true
+                    session.stopStream()
+                case .active where isPausedInBackground:
+                    isPausedInBackground = false
+                    session.startStream(window)
+                case .active:
+                    // The decoder may have been torn down; start again from a clean keyframe.
                     session.renderer.reset()
                     session.requestKeyframe()
+                default:
+                    break
                 }
             }
     }

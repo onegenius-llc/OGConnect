@@ -4,6 +4,7 @@ import SwiftUI
 struct ConnectionListView: View {
     @EnvironmentObject private var model: AppModel
     @State private var editing: SavedConnection?
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         NavigationStack(path: $model.path) {
@@ -47,6 +48,9 @@ struct ConnectionListView: View {
         }
         .onChange(of: model.path) { _, path in
             if path.isEmpty { model.disconnect() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            model.scenePhaseChanged(phase)
         }
         .sheet(item: $editing) { connection in
             ConnectionEditView(connection: connection)
